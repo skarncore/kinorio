@@ -132,7 +132,17 @@ export default function App() {
       {!immersive && !altDesign && (
         <footer className="footer">
           <span>Kinorio · self-hosted · официальные API · трейлеры YouTube</span>
-          <span>Jellyfin · TMDb · Prowlarr · Radarr/Sonarr</span>
+          <span>
+            Jellyfin ·{" "}
+            <a href="https://www.themoviedb.org/" target="_blank" rel="noreferrer">
+              TMDb
+            </a>{" "}
+            · Prowlarr · Radarr/Sonarr
+          </span>
+          <span className="footer-attribution">
+            This product uses the TMDB API but is not endorsed or certified by
+            TMDB.
+          </span>
         </footer>
       )}
     </div>
