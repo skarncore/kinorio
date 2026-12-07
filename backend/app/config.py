@@ -214,7 +214,7 @@ class Settings(BaseSettings):
     )
     iptv_free_tv_ttl: int = 86400
     # Явно разрешённые хосты для IPTV-прокси (локальный плейлист провайдера):
-    # список через запятую, например "iptv.local,10.0.0.10".
+    # список через запятую, например "iptv.local,192.0.2.10".
     iptv_allow_hosts: str = ""
     iptv_check_interval_minutes: int = 360
     jellyfin_library_ttl: int = 300
