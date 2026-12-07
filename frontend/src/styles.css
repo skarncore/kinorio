@@ -108,11 +108,21 @@ p {
   margin: 0 auto;
   padding: 24px 0 36px;
   display: flex;
+  flex-wrap: wrap;
   justify-content: space-between;
   gap: 16px;
   color: var(--muted);
   font-size: 0.8rem;
   border-top: 1px solid var(--border);
+}
+
+.footer a {
+  color: inherit;
+}
+
+.footer-attribution {
+  flex-basis: 100%;
+  font-size: 0.72rem;
 }
 
 /* header ------------------------------------------------------------------ */

@@ -12,7 +12,7 @@ SemVer `MAJOR.MINOR.PATCH`, независимо для двух приложе�
 
 | Приложение | Источник | Сейчас |
 | --- | --- | --- |
-| Server/Web | `VERSION` | `1.15.0` |
+| Server/Web | `VERSION` | `1.15.1` |
 | Android TV | `android/cinepick-tv/version` | `1.0.104` |
 
 Server/Web: `VERSION` читают backend (`/api/health`, OpenAPI) и
@@ -381,6 +381,15 @@ Torznab-прокси для Radarr/Sonarr настраивается через 
 - Prowlarr подключается к вашим индексаторам. CinePick не содержит имён
   трекеров: Torznab-прокси настраивается через `TORZNAB_INDEXERS`
   (см. `docs/INDEXERS.md`), приоритет и доступность — в Prowlarr.
+
+## Сторонние сервисы
+
+CinePick работает с Jellyfin, Radarr, Sonarr, Prowlarr, Jellyseerr,
+qBittorrent, TMDb и YouTube через их официальные API, не включает их код
+и не является официальным клиентом этих проектов. Лицензии, условия и
+товарные знаки — в [THIRD_PARTY.md](THIRD_PARTY.md).
+
+This product uses the TMDB API but is not endorsed or certified by TMDB.
 
 ## Документация
 
