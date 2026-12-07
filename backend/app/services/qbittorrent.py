@@ -254,6 +254,25 @@ class QBittorrentClient:
                     )
         return added_ids[0] if added_ids else None
 
+    def logs(self, limit: int = 500) -> list[dict[str, Any]]:
+        """Журнал qBittorrent для архива диагностики."""
+        if self.mock or not self.enabled:
+            return []
+        response = get_http().request(
+            "qbittorrent",
+            "GET",
+            f"{self._base()}/api/v2/log/main",
+            params={"last_known_id": -1},
+            headers={"Cookie": self._login(), "Referer": self._base()},
+        )
+        if not response.content:
+            return []
+        try:
+            data = response.json()
+        except ValueError:
+            return []
+        return data[-limit:] if isinstance(data, list) else []
+
     def files(self, torrent_hash: str) -> list[dict[str, Any]]:
         if not self.enabled:
             return []

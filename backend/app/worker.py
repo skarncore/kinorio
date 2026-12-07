@@ -480,5 +480,13 @@ def start_worker():
 if __name__ == "__main__":  # pragma: no cover - container entrypoint
     import threading
 
+    logging.basicConfig(
+        level=logging.INFO,
+        format="%(asctime)s %(levelname)s %(name)s: %(message)s",
+    )
+    from .logging_utils import install_file_logging, install_log_redaction
+
+    install_log_redaction()
+    install_file_logging("worker")
     start_worker()
     threading.Event().wait()

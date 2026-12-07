@@ -1,10 +1,12 @@
 from __future__ import annotations
 
+import io
 import re
 from datetime import datetime, timezone
 from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi.responses import StreamingResponse
 from pydantic import BaseModel
 from sqlalchemy.orm import Session
 
@@ -481,6 +483,19 @@ def indexer_schema_test(schema_id: int, payload: IndexerTestIn) -> dict[str, Any
 
 class WebhookAutoIn(BaseModel):
     base_url: str | None = None
+
+
+@router.get("/diagnostics/logs")
+def diagnostics_logs() -> StreamingResponse:
+    """ZIP с логами всех сервисов; секреты вырезаются."""
+    from ..services import log_bundle
+
+    data, filename = log_bundle.build()
+    return StreamingResponse(
+        io.BytesIO(data),
+        media_type="application/zip",
+        headers={"Content-Disposition": f'attachment; filename="{filename}"'},
+    )
 
 
 @router.post("/webhooks/auto")

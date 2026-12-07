@@ -84,9 +84,10 @@ async def lifespan(app: FastAPI):
         level=logging.INFO,
         format="%(asctime)s %(levelname)s %(name)s: %(message)s",
     )
-    from .logging_utils import install_log_redaction
+    from .logging_utils import install_file_logging, install_log_redaction
 
     install_log_redaction()
+    install_file_logging("api")
     init_db()
     _ensure_user()
     from .runtime_settings import load_overrides
