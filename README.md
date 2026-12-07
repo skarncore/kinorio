@@ -1,5 +1,7 @@
 # CinePick
 
+[![CI](https://github.com/skarncore/kinorio/actions/workflows/ci.yml/badge.svg)](https://github.com/skarncore/kinorio/actions/workflows/ci.yml)
+
 **Три трейлера — один выбор.** Self-hosted помощник для домашнего
 медиасервера: критерии → топ-3 → трейлер-реел → финалист → включить в
 Jellyfin или запросить загрузку.

@@ -353,10 +353,7 @@ _NGENIX = "https://zabava-htlive.cdn.ngenix.net/hls/{}/variant.m3u8"
 # Альтернативы, которые конкурируют с остальными потоками на общих правилах.
 CATALOG_STREAMS: dict[str, list[str]] = {
     "2x2.ru": [
-        # проверено 13.11.2026: 1920x1080, сегменты 7–9 МБ/с
-        "http://185.23.80.23:8080/2x2/index.m3u8",
-        # проверено 13.11.2026: 1024x576, сегменты 3.6–4.9 МБ/с
-        "http://flussonic.mkpnet.ru/tv-17540fb90079a865/video.m3u8",
+        # публичный каталог ngenix; провайдерские адреса не публикуем
         _NGENIX.format("CH_2X2"),
     ],
 }

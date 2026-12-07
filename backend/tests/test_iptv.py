@@ -358,10 +358,7 @@ def test_2x2_has_catalog_reserve_streams():
     from app.services import iptv
 
     reserves = iptv.CATALOG_STREAMS["2x2.ru"]
-    assert "http://185.23.80.23:8080/2x2/index.m3u8" in reserves
-    assert (
-        "http://flussonic.mkpnet.ru/tv-17540fb90079a865/video.m3u8" in reserves
-    )
+    assert reserves == [iptv._NGENIX.format("CH_2X2")]
     # резерв из каталога не выдаёт себя за официальный источник
     stream = iptv._make_stream(reserves[0], "catalog")
     assert stream.source_type == "catalog"

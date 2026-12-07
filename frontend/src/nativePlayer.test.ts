@@ -23,8 +23,8 @@ describe("nativePlayer", () => {
 
   it("разворачивает прокси-путь относительно сервера", () => {
     expect(
-      absoluteStreamUrl("/api/iptv/hls?url=https%3A%2F%2Fcdn", "http://cinepick.home.arpa/"),
-    ).toBe("http://cinepick.home.arpa/api/iptv/hls?url=https%3A%2F%2Fcdn");
+      absoluteStreamUrl("/api/iptv/hls?url=https%3A%2F%2Fcdn", "http://example.com/"),
+    ).toBe("http://example.com/api/iptv/hls?url=https%3A%2F%2Fcdn");
   });
 
   it("без моста ничего не запускает", () => {
