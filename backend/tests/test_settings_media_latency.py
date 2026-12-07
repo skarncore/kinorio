@@ -28,14 +28,14 @@ def test_patch_does_not_call_upstream(client, monkeypatch):
     started = time.monotonic()
     response = client.patch(
         "/api/settings/services/jellyfin",
-        json={"url": "http://10.255.255.1:9999", "api_key": "secret-key-1234"},
+        json={"url": "http://192.0.2.1:9999", "api_key": "test-key-1234"},
     )
     elapsed = time.monotonic() - started
 
     assert response.status_code == 200
     assert elapsed < 2.0, f"PATCH ждал upstream {elapsed:.2f} с"
     assert calls == [], "при сохранении не должно быть запросов в сервисы"
-    assert response.json()["service"]["url"] == "http://10.255.255.1:9999"
+    assert response.json()["service"]["url"] == "http://192.0.2.1:9999"
     assert response.json()["service"]["key_masked"] == "••••1234"
 
 
