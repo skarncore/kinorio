@@ -71,3 +71,32 @@ def test_manual_import_pins_movie_id_in_post(monkeypatch):
     assert call["method"] == "POST"
     assert call["url"] == "http://radarr.local:7878/api/v3/command"
     assert call["json"]["files"][0]["movieId"] == 142
+
+
+def test_indexer_for_download_reads_history(monkeypatch):
+    fake = FakeHttp(
+        payload={
+            "records": [
+                {
+                    "eventType": "grabbed",
+                    "downloadId": "ABC",
+                    "data": {"indexer": "Demo Indexer"},
+                }
+            ]
+        }
+    )
+    client = make_client(monkeypatch, fake)
+
+    found = client.indexer_for_download("1c5dc58a97d1e75d6a76c3e7178ee380cd4ff0d2")
+
+    assert found == "Demo Indexer"
+    assert fake.calls[0]["params"]["downloadId"] == (
+        "1C5DC58A97D1E75D6A76C3E7178EE380CD4FF0D2"
+    )
+
+
+def test_indexer_for_download_returns_none_without_history(monkeypatch):
+    fake = FakeHttp(payload={"records": []})
+    client = make_client(monkeypatch, fake)
+
+    assert client.indexer_for_download("ABC") is None

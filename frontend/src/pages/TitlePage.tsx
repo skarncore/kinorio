@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useNavigate, useParams, useSearchParams } from "react-router-dom";
 import { ApiError, api } from "../api";
+import TitleDiagnostics from "../components/TitleDiagnostics";
 import MiniTitleCard from "../components/MiniTitleCard";
 import StatusBadge from "../components/StatusBadge";
 import TrailerModal from "../components/TrailerModal";
@@ -662,6 +663,7 @@ export default function TitlePage({ onDetailLoaded }: TitlePageProps = {}) {
           </p>
 
           {displayed.warning && <p className="notice">{displayed.warning}</p>}
+          <TitleDiagnostics tmdbId={Number(tmdbId)} mediaType={mediaType} />
 
           {activeRequest && (
             <div className="request-progress title-progress">

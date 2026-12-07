@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import re
+from datetime import datetime, timezone
 from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException
@@ -32,7 +34,7 @@ from ..schemas import (
     WebAuthIn,
     WebAuthOut,
 )
-from ..services import arr_profiles, indexer_watch, notify
+from ..services import arr_profiles, diagnostics, indexer_admin, indexer_watch, notify
 from ..services.jellyfin import jellyfin
 
 router = APIRouter(prefix="/api/settings", tags=["settings"])
@@ -41,6 +43,8 @@ router = APIRouter(prefix="/api/settings", tags=["settings"])
 class ServicePatch(BaseModel):
     url: str | None = None
     api_key: str | None = None
+    web_username: str | None = None
+    web_password: str | None = None
 
 
 def _jellyfin_libraries() -> list[dict[str, Any]]:
@@ -147,7 +151,12 @@ def patch_service(
         raise HTTPException(status_code=404, detail="unknown service")
     try:
         service = save_service(
-            db, service_id, url=payload.url, api_key=payload.api_key
+            db,
+            service_id,
+            url=payload.url,
+            api_key=payload.api_key,
+            web_username=payload.web_username,
+            web_password=payload.web_password,
         )
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
@@ -167,6 +176,23 @@ def get_service(service_id: str) -> dict[str, Any]:
     if service is None:
         raise HTTPException(status_code=404, detail="unknown service")
     return next(item for item in settings_snapshot() if item["id"] == service_id)
+
+
+@router.get("/services/{service_id}/web-password")
+def get_service_web_password(service_id: str) -> dict[str, str]:
+    """Показать пароль веб-интерфейса по явному запросу пользователя.
+
+    Пароль хранится зашифрованным и нужен только для входа в сам сервис:
+    CinePick не использует его для API-запросов.
+    """
+    service = service_by_id(service_id)
+    web = service.get("web") if service else None
+    if service is None or web is None:
+        raise HTTPException(status_code=404, detail="web credentials not supported")
+    password = str(getattr(get_settings(), web[1], "") or "")
+    if not password:
+        raise HTTPException(status_code=404, detail="password not set")
+    return {"password": password}
 
 
 def _prowlarr() -> tuple[str, str]:
@@ -218,6 +244,369 @@ def list_indexers() -> list[dict[str, Any]]:
         for view in (_indexer_view(item) for item in items)
         if view["needs_auth"]
     ]
+
+
+_TIMESTAMP = re.compile(r"^\d{4}-\d{2}-\d{2}T[\d:.+Z-]+$")
+
+
+def _is_timestamp(value: str) -> bool:
+    return bool(_TIMESTAMP.match((value or "").strip()))
+
+
+def _human_indexer_reason(message: str | None) -> str:
+    """Переводит типовые ошибки Prowlarr в понятную причину."""
+    text = (message or "").strip()
+    low = text.lower()
+    if not text:
+        return "Prowlarr отключил индексатор, но не сохранил текст ошибки"
+    rules = (
+        (
+            ("cloudflare", "captcha", "challenge", "ddos"),
+            "Трекер требует капчу или Cloudflare — обновите cookie в Prowlarr",
+        ),
+        (
+            ("429", "too many requests", "rate limit", "rate-limit"),
+            "Слишком много запросов — Prowlarr временно ограничил трекер",
+        ),
+        (
+            ("401", "403", "unauthorized", "forbidden", "login", "auth", "credential"),
+            "Не удалось авторизоваться — проверьте логин, пароль или cookie в Prowlarr",
+        ),
+        (
+            ("timeout", "timed out", "deadline"),
+            "Трекер не ответил вовремя — проверьте доступность сайта",
+        ),
+        (
+            ("dns", "name or service not known", "connection", "connect", "unreachable", "refused"),
+            "Нет соединения с трекером — проверьте DNS, сеть или зеркало",
+        ),
+        (
+            ("404", "not found"),
+            "Трекер вернул 404 — возможно, изменился адрес",
+        ),
+        (
+            ("500", "502", "503", "504", "server error"),
+            "Трекер временно недоступен — ошибка на стороне сервера",
+        ),
+    )
+    for needles, reason in rules:
+        if any(needle in low for needle in needles):
+            return reason
+    if _is_timestamp(text):
+        # Prowlarr иногда кладёт в mostRecentFailure только ISO-время сбоя.
+        return "Prowlarr отключил индексатор после повторных сбоев"
+    return text[:240]
+
+
+@router.get("/indexers/status")
+def indexers_status() -> dict[str, Any]:
+    """Автоматически отключённые Prowlarr индексаторы и причины."""
+    url, key = _prowlarr()
+    headers = {"X-Api-Key": key}
+    try:
+        items = get_http().get_json(
+            "prowlarr", f"{url}/api/v1/indexer", headers=headers
+        )
+        statuses = get_http().get_json(
+            "prowlarr", f"{url}/api/v1/indexerstatus", headers=headers
+        )
+        health = get_http().get_json(
+            "prowlarr", f"{url}/api/v1/health", headers=headers
+        )
+    except UpstreamError as exc:
+        raise HTTPException(status_code=502, detail=f"Prowlarr: {exc.message}") from exc
+
+    by_id = {
+        int(item["id"]): item
+        for item in (items if isinstance(items, list) else [])
+        if isinstance(item, dict) and item.get("id") is not None
+    }
+    now = datetime.now(timezone.utc)
+    disabled: list[dict[str, Any]] = []
+    for status in statuses if isinstance(statuses, list) else []:
+        if not isinstance(status, dict):
+            continue
+        indexer = by_id.get(int(status.get("indexerId") or 0))
+        if indexer is None or not status.get("disabledTill"):
+            continue
+        try:
+            till = datetime.fromisoformat(
+                str(status["disabledTill"]).replace("Z", "+00:00")
+            )
+        except ValueError:
+            continue
+        if till.tzinfo is None:
+            till = till.replace(tzinfo=timezone.utc)
+        if till <= now:
+            continue
+        detail = str(
+            status.get("mostRecentFailure")
+            or status.get("initialFailure")
+            or ""
+        ).strip()
+        disabled.append(
+            {
+                "id": indexer["id"],
+                "name": str(indexer.get("name") or f"#{indexer['id']}"),
+                "reason": _human_indexer_reason(detail),
+                # ISO-время сбоя пользователю ничего не даёт: ниже уже есть
+                # понятное «включит снова автоматически».
+                "detail": detail[:400] if detail and not _is_timestamp(detail) else "",
+                "disabled_till": till.isoformat(),
+                "escalation_level": int(status.get("escalationLevel") or 0),
+            }
+        )
+
+    messages = [
+        {
+            "source": item.get("source"),
+            "type": item.get("type"),
+            "message": item.get("message"),
+        }
+        for item in (health if isinstance(health, list) else [])
+        if isinstance(item, dict)
+        and "indexer" in str(item.get("source") or "").lower()
+    ]
+    return {"disabled": disabled, "health": messages}
+
+
+class IndexerProxyIn(BaseModel):
+    enabled: bool = True
+    media: str = "movie"
+    profile: str = "movie_title"
+    slug: str = ""
+    channel_title: str = "CinePick"
+    priority: int = 100
+    watch: bool = False
+
+
+class IndexerCreateIn(BaseModel):
+    schema_id: int
+    name: str | None = None
+    fields: dict[str, Any] = {}
+    proxy: IndexerProxyIn | None = None
+
+
+class IndexerUpdateIn(BaseModel):
+    name: str | None = None
+    fields: dict[str, Any] = {}
+    enable: bool | None = None
+    proxy: IndexerProxyIn | None = None
+
+
+class IndexerTestIn(BaseModel):
+    name: str | None = None
+    fields: dict[str, Any] = {}
+
+
+def _proxy_slug(proxy: IndexerProxyIn, definition_name: str) -> str:
+    slug = proxy.slug.strip().lower()
+    if slug:
+        return slug
+    import re
+
+    base = re.sub(r"[^a-z0-9-]+", "-", definition_name.strip().lower()).strip("-")
+    return base[:32] or "indexer"
+
+
+def _apply_proxy(
+    db: Session,
+    *,
+    indexer_id: int,
+    name: str,
+    definition_name: str,
+    proxy: IndexerProxyIn | None,
+) -> None:
+    if proxy is None:
+        return
+    if not proxy.enabled:
+        indexer_admin.remove_proxy(db, indexer_id, proxy.media)
+        return
+    allowed = indexer_admin.profiles().get(proxy.media)
+    if not allowed:
+        raise HTTPException(status_code=400, detail="media должен быть movie или tv")
+    if proxy.profile not in allowed:
+        raise HTTPException(
+            status_code=400,
+            detail=f"profile для {proxy.media}: {', '.join(allowed)}",
+        )
+    try:
+        indexer_admin.upsert_proxy(
+            db,
+            indexer_id=indexer_id,
+            name=name,
+            media=proxy.media,
+            profile=proxy.profile,
+            slug=_proxy_slug(proxy, definition_name),
+            channel_title=proxy.channel_title,
+            priority=proxy.priority,
+            watch=proxy.watch,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+def _admin_error(exc: Exception) -> HTTPException:
+    if isinstance(exc, UpstreamError):
+        return HTTPException(status_code=502, detail=f"Prowlarr: {exc.message}")
+    return HTTPException(status_code=400, detail=str(exc))
+
+
+@router.get("/indexers/schema")
+def indexer_schema() -> list[dict[str, Any]]:
+    try:
+        return indexer_admin.schema_summaries()
+    except Exception as exc:  # noqa: BLE001
+        raise _admin_error(exc) from exc
+
+
+@router.get("/indexers/schema/{schema_id}")
+def indexer_schema_detail(schema_id: int) -> dict[str, Any]:
+    try:
+        return indexer_admin.schema_detail(schema_id)
+    except Exception as exc:  # noqa: BLE001
+        raise _admin_error(exc) from exc
+
+
+@router.post("/indexers/schema/{schema_id}/test")
+def indexer_schema_test(schema_id: int, payload: IndexerTestIn) -> dict[str, Any]:
+    try:
+        built = indexer_admin.build_payload(schema_id, payload.name, payload.fields)
+        return indexer_admin.test_payload(built)
+    except Exception as exc:  # noqa: BLE001
+        if isinstance(exc, UpstreamError):
+            return {"ok": False, "message": exc.message}
+        raise _admin_error(exc) from exc
+
+
+@router.get("/indexers/diagnostics")
+def indexer_diagnostics(days: int = 14) -> dict[str, Any]:
+    from ..db import SessionLocal
+
+    with SessionLocal() as db:
+        return {"events": diagnostics.list_events(db, days)}
+
+
+@router.patch("/indexers/diagnostics/{event_id}/resolve")
+def indexer_diagnostic_resolve(
+    event_id: str, db: Session = Depends(get_db)
+) -> dict[str, Any]:
+    from ..models import IndexerEvent
+
+    row = db.get(IndexerEvent, event_id)
+    if row is None:
+        raise HTTPException(status_code=404, detail="Событие не найдено")
+    from ..utils import utcnow
+
+    row.resolved_at = utcnow()
+    db.commit()
+    return {"ok": True}
+
+
+@router.get("/indexers/all")
+def indexers_all() -> list[dict[str, Any]]:
+    try:
+        return indexer_admin.all_indexers()
+    except Exception as exc:  # noqa: BLE001
+        raise _admin_error(exc) from exc
+
+
+class IndexerEditTestIn(BaseModel):
+    name: str | None = None
+    fields: dict[str, Any] = {}
+
+
+@router.post("/indexers/{indexer_id}/test")
+def indexer_test_existing(indexer_id: int, payload: IndexerEditTestIn) -> dict[str, Any]:
+    try:
+        current = indexer_admin.existing_payload(indexer_id)
+        merged = indexer_admin._merge_edit_payload(current, payload.fields)
+        if payload.name is not None:
+            merged["name"] = payload.name.strip() or merged.get("name")
+        return indexer_admin.test_payload(merged)
+    except Exception as exc:  # noqa: BLE001
+        if isinstance(exc, UpstreamError):
+            return {"ok": False, "message": exc.message}
+        raise _admin_error(exc) from exc
+
+
+@router.get("/indexers/{indexer_id}/edit")
+def indexer_edit(indexer_id: int) -> dict[str, Any]:
+    try:
+        return indexer_admin.edit_view(indexer_id)
+    except Exception as exc:  # noqa: BLE001
+        raise _admin_error(exc) from exc
+
+
+@router.post("/indexers")
+def indexer_create(
+    payload: IndexerCreateIn, db: Session = Depends(get_db)
+) -> dict[str, Any]:
+    try:
+        built = indexer_admin.build_payload(payload.schema_id, payload.name, payload.fields)
+        if payload.proxy and payload.proxy.enabled:
+            indexer_admin.validate_proxy(
+                indexer_id=1,
+                name=str(built.get("name") or ""),
+                media=payload.proxy.media,
+                profile=payload.proxy.profile,
+                slug=_proxy_slug(payload.proxy, str(built.get("definitionName") or "")),
+            )
+        created = indexer_admin.create_indexer(built)
+    except Exception as exc:  # noqa: BLE001
+        raise _admin_error(exc) from exc
+    indexer_id = int(created.get("id") or 0)
+    if indexer_id:
+        _apply_proxy(
+            db,
+            indexer_id=indexer_id,
+            name=str(created.get("name") or built.get("name") or ""),
+            definition_name=str(built.get("definitionName") or ""),
+            proxy=payload.proxy,
+        )
+    return {"indexer": created, "items": indexer_admin.all_indexers()}
+
+
+@router.put("/indexers/{indexer_id}")
+def indexer_update(
+    indexer_id: int, payload: IndexerUpdateIn, db: Session = Depends(get_db)
+) -> dict[str, Any]:
+    try:
+        current = indexer_admin.existing_payload(indexer_id)
+        merged = indexer_admin._merge_edit_payload(current, payload.fields)
+        if payload.name is not None:
+            merged["name"] = payload.name.strip() or merged.get("name")
+        if payload.enable is not None:
+            merged["enable"] = payload.enable
+        if payload.proxy and payload.proxy.enabled:
+            indexer_admin.validate_proxy(
+                indexer_id=indexer_id,
+                name=str(merged.get("name") or ""),
+                media=payload.proxy.media,
+                profile=payload.proxy.profile,
+                slug=_proxy_slug(payload.proxy, str(merged.get("definitionName") or "")),
+            )
+        updated = indexer_admin.update_indexer(indexer_id, merged)
+    except Exception as exc:  # noqa: BLE001
+        raise _admin_error(exc) from exc
+    _apply_proxy(
+        db,
+        indexer_id=indexer_id,
+        name=str(updated.get("name") or merged.get("name") or ""),
+        definition_name=str(merged.get("definitionName") or ""),
+        proxy=payload.proxy,
+    )
+    return {"indexer": updated, "items": indexer_admin.all_indexers()}
+
+
+@router.delete("/indexers/{indexer_id}")
+def indexer_delete(indexer_id: int, db: Session = Depends(get_db)) -> dict[str, Any]:
+    try:
+        indexer_admin.delete_indexer(indexer_id)
+    except Exception as exc:  # noqa: BLE001
+        raise _admin_error(exc) from exc
+    indexer_admin.remove_proxy(db, indexer_id)
+    return {"items": indexer_admin.all_indexers()}
 
 
 @router.patch("/indexers/{indexer_id}")
@@ -515,6 +904,91 @@ def download_apply(db: Session = Depends(get_db)) -> dict[str, Any]:
 
 
     return {"applied": applied, "profiles": _download_settings().profiles}
+
+
+class QbittorrentPatch(BaseModel):
+    url: str | None = None
+    username: str | None = None
+    password: str | None = None
+    download_limit: int | None = None
+    upload_limit: int | None = None
+
+
+def _qbittorrent_view(message: str | None = None) -> dict[str, Any]:
+    from ..services.qbittorrent import qbittorrent
+
+    settings = get_settings()
+    if settings.is_mock:
+        return {
+            "url": settings.qbittorrent_url or "",
+            "username": settings.qbittorrent_username or "",
+            "password_set": bool(settings.qbittorrent_password),
+            "download": 0,
+            "upload": 0,
+            "reachable": True,
+            "message": "mock-режим: проверка пропущена",
+        }
+    limits: dict[str, int] = {}
+    reachable = False
+    error = message
+    if (
+        settings.qbittorrent_url
+        and settings.qbittorrent_username
+        and settings.qbittorrent_password
+    ):
+        try:
+            limits = qbittorrent().limits()
+            reachable = True
+        except Exception as exc:  # noqa: BLE001 — настройки не должны падать
+            error = str(exc)
+    return {
+        "url": settings.qbittorrent_url or "",
+        "username": settings.qbittorrent_username or "",
+        "password_set": bool(settings.qbittorrent_password),
+        "download": int(limits.get("download") or 0),
+        "upload": int(limits.get("upload") or 0),
+        "reachable": reachable,
+        "message": error,
+    }
+
+
+@router.get("/qbittorrent")
+def get_qbittorrent() -> dict[str, Any]:
+    return _qbittorrent_view()
+
+
+@router.patch("/qbittorrent")
+def update_qbittorrent(
+    payload: QbittorrentPatch, db: Session = Depends(get_db)
+) -> dict[str, Any]:
+    from ..services.qbittorrent import qbittorrent, reset_session
+
+    values: dict[str, Any] = {}
+    if payload.url is not None:
+        values["qbittorrent_url"] = payload.url.strip().rstrip("/")
+    if payload.username is not None:
+        values["qbittorrent_username"] = payload.username.strip()
+    if payload.password:
+        values["qbittorrent_password"] = payload.password
+    if values:
+        save_settings(db, values)
+        reset_session()
+
+    limit_values = {
+        key: value
+        for key, value in (
+            ("download", payload.download_limit),
+            ("upload", payload.upload_limit),
+        )
+        if value is not None
+    }
+    message = None
+    if limit_values and not get_settings().is_mock:
+        try:
+            qbittorrent().set_limits(**limit_values)
+        except Exception as exc:  # noqa: BLE001 — лимиты не блокируют настройки
+            message = f"Лимиты не применены: {exc}"
+    return _qbittorrent_view(message)
 
 
 @router.get("/quality-profiles", response_model=QualityProfiles)

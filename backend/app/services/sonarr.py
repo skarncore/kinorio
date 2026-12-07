@@ -1,11 +1,14 @@
 from __future__ import annotations
 
+import logging
 from typing import Any
 
 from ..cache import make_key
 from ..config import get_settings
 from ..http import UpstreamError, get_http
-from .base import cached_call, memoized
+from .base import cached_call, download_id_key, indexer_from_history, memoized
+
+log = logging.getLogger(__name__)
 
 
 class SonarrClient:
@@ -307,6 +310,23 @@ class SonarrClient:
             headers=self._headers,
         )
         return data.get("records", []) if isinstance(data, dict) else []
+
+    def indexer_for_download(self, download_id: str) -> str | None:
+        """Индексер, который отдал торрент: запись `grabbed` в истории."""
+        wanted = download_id_key(download_id)
+        if self.mock or not self.enabled or not wanted:
+            return None
+        try:
+            data = get_http().get_json(
+                "sonarr",
+                f"{self.settings.sonarr_url.rstrip('/')}/api/v3/history",
+                params={"downloadId": wanted, "pageSize": 10},
+                headers=self._headers,
+            )
+        except Exception:
+            log.warning("sonarr history for %s failed", wanted, exc_info=True)
+            return None
+        return indexer_from_history(data)
 
     def quality_profile_name(self, profile_id: int | None = None) -> str:
         profile_id = profile_id or self.settings.sonarr_quality_profile_id

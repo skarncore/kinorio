@@ -1,0 +1,488 @@
+from __future__ import annotations
+
+import json
+import secrets
+from typing import Any
+
+from fastapi import APIRouter, Depends, HTTPException, Request
+from pydantic import BaseModel
+from sqlalchemy.orm import Session
+
+from ..cache import cache
+from ..config import get_settings
+from ..db import get_db
+from ..http import UpstreamError, get_http
+from ..models import Setting
+from ..schemas import JellyfinUserIn, JellyfinUsersOut, JellyfinUserOut
+from ..runtime_settings import (
+    save_service,
+    save_setting,
+    save_settings,
+    service_by_id,
+    settings_snapshot,
+)
+from ..services import jellyfin_setup
+from ..services.jellyfin import jellyfin
+
+router = APIRouter(prefix="/api/setup", tags=["setup"])
+
+COMPLETE_KEY = "setup_completed"
+STARTED_KEY = "setup_started"
+LAST_STEP_KEY = "setup_last_step"
+
+
+class SetupStatus(BaseModel):
+    complete: bool
+    configured: bool
+    mock_mode: bool
+
+
+class SetupState(BaseModel):
+    complete: bool
+    configured: bool
+    mock_mode: bool
+    last_step: str | None = None
+    services: list[dict[str, Any]]
+
+
+class ServicePatch(BaseModel):
+    url: str | None = None
+    api_key: str | None = None
+    web_username: str | None = None
+    web_password: str | None = None
+
+
+class WebAuthPatch(BaseModel):
+    username: str | None = None
+    password: str | None = None
+
+
+class ProgressIn(BaseModel):
+    step: str
+
+
+class JellyfinProvisionIn(BaseModel):
+    url: str
+    username: str
+    password: str
+
+
+class CheckResult(BaseModel):
+    ok: bool
+    message: str
+
+
+class QbittorrentIn(BaseModel):
+    url: str | None = None
+    username: str | None = None
+    password: str | None = None
+    download_limit: int | None = None
+    upload_limit: int | None = None
+
+
+class QbittorrentState(BaseModel):
+    url: str
+    username: str
+    password_set: bool
+    download: int
+    upload: int
+    reachable: bool
+    message: str | None = None
+
+
+def _flag(db: Session, key: str) -> bool:
+    row = db.get(Setting, key)
+    return bool(row and row.value_json == "true")
+
+
+def _set_flag(db: Session, key: str, value: bool) -> None:
+    row = db.get(Setting, key)
+    payload = "true" if value else "false"
+    if row is None:
+        db.add(Setting(key=key, value_json=payload))
+    else:
+        row.value_json = payload
+    db.commit()
+
+
+def _value(db: Session, key: str) -> Any:
+    row = db.get(Setting, key)
+    if row is None:
+        return None
+    try:
+        return json.loads(row.value_json)
+    except ValueError:
+        return None
+
+
+def _set_value(db: Session, key: str, value: Any) -> None:
+    row = db.get(Setting, key)
+    payload = json.dumps(value, ensure_ascii=False)
+    if row is None:
+        db.add(Setting(key=key, value_json=payload))
+    else:
+        row.value_json = payload
+    db.commit()
+
+
+def _tmdb_configured() -> bool:
+    settings = get_settings()
+    return bool(
+        (settings.tmdb_access_token or "").strip()
+        or (settings.tmdb_api_key or "").strip()
+    )
+
+
+def _require_access(request: Request) -> None:
+    """Setup доступен с loopback или по bootstrap-ключу из .env.
+
+    Пароль веб-доступа на первом запуске ещё не задан, поэтому обычная
+    Basic-авторизация здесь не работает. Ключ задаётся в SETUP_TOKEN и
+    присылается заголовком X-Setup-Token.
+    """
+    client = request.client.host if request.client else ""
+    if client in ("127.0.0.1", "::1"):
+        return
+    token = (get_settings().setup_token or "").strip()
+    provided = request.headers.get("x-setup-token", "")
+    if token and secrets.compare_digest(provided, token):
+        return
+    raise HTTPException(
+        status_code=403,
+        detail=(
+            "Setup по сети закрыт: задайте SETUP_TOKEN в .env и передайте его "
+            "в заголовке X-Setup-Token"
+        ),
+    )
+
+
+def _state(db: Session) -> SetupState:
+    complete = _flag(db, COMPLETE_KEY)
+    configured = _tmdb_configured()
+
+    # Существующая установка: TMDb уже настроен, а флага setup ещё нет.
+    # Помечаем её завершённой, чтобы обновление не гоняло через мастер.
+    if not complete and configured and not _flag(db, STARTED_KEY):
+        _set_flag(db, COMPLETE_KEY, True)
+        complete = True
+    elif not complete and not _flag(db, STARTED_KEY):
+        # первый запуск: запоминаем, что мастер начат, чтобы перезапуск
+        # API посреди настройки не считал установку «уже настроенной»
+        _set_flag(db, STARTED_KEY, True)
+
+    return SetupState(
+        complete=complete,
+        configured=configured,
+        mock_mode=get_settings().is_mock,
+        last_step=_value(db, LAST_STEP_KEY),
+        services=settings_snapshot(),
+    )
+
+
+@router.get("/status", response_model=SetupStatus)
+def setup_status(db: Session = Depends(get_db)) -> SetupStatus:
+    """Публичный минимум для гейта приложения: без URL и списка сервисов."""
+    state = _state(db)
+    return SetupStatus(
+        complete=state.complete,
+        configured=state.configured,
+        mock_mode=state.mock_mode,
+    )
+
+
+@router.get("/state", response_model=SetupState)
+def setup_state(request: Request, db: Session = Depends(get_db)) -> SetupState:
+    _require_access(request)
+    return _state(db)
+
+
+def _ensure_not_complete(db: Session) -> None:
+    if _flag(db, COMPLETE_KEY):
+        raise HTTPException(
+            status_code=409,
+            detail="Настройка уже завершена — измените параметры в разделе «Настройки»",
+        )
+    if not _flag(db, STARTED_KEY):
+        _set_flag(db, STARTED_KEY, True)
+
+
+@router.patch("/services/{service_id}", response_model=SetupState)
+def setup_service(
+    service_id: str,
+    payload: ServicePatch,
+    request: Request,
+    db: Session = Depends(get_db),
+) -> SetupState:
+    _require_access(request)
+    _ensure_not_complete(db)
+    if service_by_id(service_id) is None:
+        raise HTTPException(status_code=404, detail="unknown service")
+    try:
+        save_service(
+            db,
+            service_id,
+            url=payload.url,
+            api_key=payload.api_key,
+            web_username=payload.web_username,
+            web_password=payload.web_password,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return _state(db)
+
+
+@router.post("/web-auth", response_model=SetupState)
+def setup_web_auth(
+    payload: WebAuthPatch,
+    request: Request,
+    db: Session = Depends(get_db),
+) -> SetupState:
+    _require_access(request)
+    _ensure_not_complete(db)
+    if payload.username is not None:
+        save_setting(db, "web_auth_user", payload.username.strip() or "cinepick")
+    if payload.password is not None:
+        save_setting(db, "web_auth_password", payload.password)
+    return _state(db)
+
+
+def _qbittorrent_state(message: str | None = None) -> QbittorrentState:
+    from ..services.qbittorrent import qbittorrent
+
+    settings = get_settings()
+    if settings.is_mock:
+        return QbittorrentState(
+            url=settings.qbittorrent_url or "",
+            username=settings.qbittorrent_username or "",
+            password_set=bool(settings.qbittorrent_password),
+            download=0,
+            upload=0,
+            reachable=True,
+            message="mock-режим: проверка пропущена",
+        )
+    limits: dict[str, int] = {}
+    reachable = False
+    error = message
+    if (
+        settings.qbittorrent_url
+        and settings.qbittorrent_username
+        and settings.qbittorrent_password
+    ):
+        try:
+            limits = qbittorrent().limits()
+            reachable = True
+        except Exception as exc:  # noqa: BLE001 — состояние не должно падать
+            error = str(exc)
+    return QbittorrentState(
+        url=settings.qbittorrent_url or "",
+        username=settings.qbittorrent_username or "",
+        password_set=bool(settings.qbittorrent_password),
+        download=int(limits.get("download") or 0),
+        upload=int(limits.get("upload") or 0),
+        reachable=reachable,
+        message=error,
+    )
+
+
+@router.get("/qbittorrent", response_model=QbittorrentState)
+def setup_qbittorrent_state(
+    request: Request, db: Session = Depends(get_db)
+) -> QbittorrentState:
+    _require_access(request)
+    _ensure_not_complete(db)
+    return _qbittorrent_state()
+
+
+@router.post("/jellyfin/provision", response_model=JellyfinUsersOut)
+def provision_jellyfin(
+    payload: JellyfinProvisionIn,
+    request: Request,
+    db: Session = Depends(get_db),
+) -> JellyfinUsersOut:
+    _require_access(request)
+    _ensure_not_complete(db)
+    url = payload.url.strip().rstrip("/")
+    if not url:
+        raise HTTPException(status_code=400, detail="Укажите адрес Jellyfin")
+    try:
+        result = jellyfin_setup.provision(url, payload.username, payload.password)
+    except UpstreamError as exc:
+        raise HTTPException(status_code=400, detail=f"Jellyfin: {exc.message}") from exc
+
+    save_settings(
+        db,
+        {
+            "jellyfin_url": url,
+            "jellyfin_api_key": result["api_key"],
+            "jellyfin_user_id": result["user_id"],
+        },
+    )
+    cache.invalidate_service("jellyfin")
+    settings = get_settings()
+    return JellyfinUsersOut(
+        users=[JellyfinUserOut(**item) for item in jellyfin().users()],
+        selected=settings.jellyfin_user_id or "",
+    )
+
+
+@router.get("/jellyfin/users", response_model=JellyfinUsersOut)
+def setup_jellyfin_users(
+    request: Request, db: Session = Depends(get_db)
+) -> JellyfinUsersOut:
+    _require_access(request)
+    _ensure_not_complete(db)
+    settings = get_settings()
+    return JellyfinUsersOut(
+        users=[JellyfinUserOut(**item) for item in jellyfin().users()],
+        selected=settings.jellyfin_user_id or "",
+    )
+
+
+@router.post("/jellyfin/user", response_model=JellyfinUsersOut)
+def setup_jellyfin_user(
+    payload: JellyfinUserIn,
+    request: Request,
+    db: Session = Depends(get_db),
+) -> JellyfinUsersOut:
+    _require_access(request)
+    _ensure_not_complete(db)
+    save_setting(db, "jellyfin_user_id", payload.user_id.strip())
+    cache.invalidate_service("jellyfin")
+    settings = get_settings()
+    return JellyfinUsersOut(
+        users=[JellyfinUserOut(**item) for item in jellyfin().users()],
+        selected=settings.jellyfin_user_id or "",
+    )
+
+
+@router.post("/qbittorrent", response_model=QbittorrentState)
+def setup_qbittorrent(
+    payload: QbittorrentIn,
+    request: Request,
+    db: Session = Depends(get_db),
+) -> QbittorrentState:
+    _require_access(request)
+    _ensure_not_complete(db)
+    from ..services.qbittorrent import qbittorrent, reset_session
+
+    values: dict[str, Any] = {}
+    if payload.url is not None:
+        values["qbittorrent_url"] = payload.url.strip().rstrip("/")
+    if payload.username is not None:
+        values["qbittorrent_username"] = payload.username.strip()
+    if payload.password:
+        values["qbittorrent_password"] = payload.password
+    if values:
+        save_settings(db, values)
+        reset_session()
+
+    limit_values = {
+        key: value
+        for key, value in (
+            ("download", payload.download_limit),
+            ("upload", payload.upload_limit),
+        )
+        if value is not None
+    }
+    message = None
+    if limit_values and not get_settings().is_mock:
+        try:
+            qbittorrent().set_limits(**limit_values)
+        except Exception as exc:  # noqa: BLE001 — лимиты не блокируют мастер
+            message = f"Лимиты не применены: {exc}"
+    return _qbittorrent_state(message)
+
+
+@router.post("/check/{service_id}", response_model=CheckResult)
+def setup_check(
+    service_id: str, request: Request, db: Session = Depends(get_db)
+) -> CheckResult:
+    _require_access(request)
+    _ensure_not_complete(db)
+    if service_by_id(service_id) is None:
+        raise HTTPException(status_code=404, detail="unknown service")
+    settings = get_settings()
+    if settings.is_mock:
+        return CheckResult(ok=True, message="mock-режим: проверка пропущена")
+    if not getattr(settings, service_by_id(service_id)["url"], ""):
+        return CheckResult(ok=False, message="Адрес не задан")
+
+    http = get_http()
+    try:
+        if service_id == "tmdb":
+            from ..services.tmdb import TMDbClient
+
+            TMDbClient()._get("/configuration")
+        elif service_id == "jellyfin":
+            from ..services.jellyfin import jellyfin
+
+            client = jellyfin()
+            http.get_json(
+                "jellyfin",
+                client._url("/System/Info"),
+                headers=client._headers,
+                timeout=4,
+                max_retries=0,
+            )
+        else:
+            url = str(getattr(settings, service_by_id(service_id)["url"])).rstrip("/")
+            key = str(getattr(settings, service_by_id(service_id)["keys"][0]) or "")
+            if not key:
+                return CheckResult(ok=False, message="Ключ не задан")
+            path = "/api/v3/system/status" if service_id in ("radarr", "sonarr") else "/api/v1/status"
+            if service_id == "prowlarr":
+                path = "/api/v1/system/status"
+            http.get_json(
+                service_id,
+                f"{url}{path}",
+                headers={"X-Api-Key": key},
+                timeout=4,
+                max_retries=0,
+            )
+    except UpstreamError as exc:
+        return CheckResult(ok=False, message=exc.message)
+    except Exception as exc:  # noqa: BLE001 — проверка не должна падать 500
+        return CheckResult(ok=False, message=str(exc))
+    return CheckResult(ok=True, message="Сервис ответил")
+
+
+@router.post("/progress", response_model=SetupState)
+def setup_progress(
+    payload: ProgressIn, request: Request, db: Session = Depends(get_db)
+) -> SetupState:
+    _require_access(request)
+    _ensure_not_complete(db)
+    step = payload.step.strip()
+    if step:
+        _set_value(db, LAST_STEP_KEY, step)
+    return _state(db)
+
+
+@router.post("/complete", response_model=SetupState)
+def complete_setup(request: Request, db: Session = Depends(get_db)) -> SetupState:
+    _require_access(request)
+    if _flag(db, COMPLETE_KEY):
+        raise HTTPException(status_code=409, detail="Настройка уже завершена")
+    if not _tmdb_configured() and not get_settings().is_mock:
+        raise HTTPException(
+            status_code=400,
+            detail="Сначала укажите ключ TMDb — без него CinePick не работает",
+        )
+    _set_flag(db, COMPLETE_KEY, True)
+    _set_flag(db, STARTED_KEY, False)
+    _set_value(db, LAST_STEP_KEY, None)
+    return _state(db)
+
+
+@router.post("/reset", response_model=SetupState)
+def reset_setup(request: Request, db: Session = Depends(get_db)) -> SetupState:
+    """Сбросить флаг завершения (сам по себе ключи не удаляет)."""
+    client = request.client.host if request.client else ""
+    if client not in ("127.0.0.1", "::1"):
+        raise HTTPException(
+            status_code=403, detail="Сброс setup доступен только с самого сервера"
+        )
+    _set_flag(db, COMPLETE_KEY, False)
+    _set_flag(db, STARTED_KEY, True)
+    _set_value(db, LAST_STEP_KEY, None)
+    return _state(db)

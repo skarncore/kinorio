@@ -58,7 +58,10 @@ class JellyfinClient:
     def __init__(self) -> None:
         self.settings = get_settings()
         self.mock = self.settings.is_mock
-        self.enabled = self.mock or bool(self.settings.jellyfin_url and self.settings.jellyfin_api_key)
+        self.token = (
+            self.settings.jellyfin_api_key or self.settings.jellyfin_user_token
+        )
+        self.enabled = self.mock or bool(self.settings.jellyfin_url and self.token)
 
     # -- helpers -----------------------------------------------------------
     def _url(self, path: str) -> str:
@@ -67,7 +70,8 @@ class JellyfinClient:
     @property
     def _headers(self) -> dict[str, str]:
         # Jellyfin 12.x rejects X-Emby-Token; MediaBrowser auth works on 10.x–12.x.
-        return {"Authorization": f'MediaBrowser Token="{self.settings.jellyfin_api_key}"'}
+        token = self.settings.jellyfin_api_key or self.settings.jellyfin_user_token
+        return {"Authorization": f'MediaBrowser Token="{token}"'}
 
     def _resolve_user(self) -> str | None:
         if self.settings.jellyfin_user_id:

@@ -1,8 +1,10 @@
-import React from "react";
+import React, { useEffect, useState } from "react";
 import ReactDOM from "react-dom/client";
 import { BrowserRouter } from "react-router-dom";
 import App from "./App";
+import { api } from "./api";
 import { ConfigProvider } from "./config";
+import SetupPage from "./pages/SetupPage";
 import { DesignProvider } from "./designs/DesignProvider";
 import "./styles.css";
 import "./designs/designs.css";
@@ -26,14 +28,44 @@ const isPhone =
     (touchInput && Math.min(window.innerWidth, window.innerHeight) <= 600));
 document.documentElement.dataset.device = isTv ? "tv" : isPhone ? "mobile" : "web";
 
+function Root() {
+  const [setupComplete, setSetupComplete] = useState<boolean | null>(null);
+
+  useEffect(() => {
+    api
+      .setupStatus()
+      .then((state) => setSetupComplete(state.complete))
+      .catch(() => {
+        // Ошибка статуса не должна блокировать уже работающую установку.
+        setSetupComplete(true);
+      });
+  }, []);
+
+  if (setupComplete === null) {
+    return (
+      <div className="page-loading" role="status">
+        Загружаем…
+      </div>
+    );
+  }
+
+  if (!setupComplete) {
+    return <SetupPage onDone={() => setSetupComplete(true)} />;
+  }
+
+  return (
+    <ConfigProvider>
+      <DesignProvider>
+        <App />
+      </DesignProvider>
+    </ConfigProvider>
+  );
+}
+
 ReactDOM.createRoot(document.getElementById("root")!).render(
   <React.StrictMode>
     <BrowserRouter>
-      <ConfigProvider>
-        <DesignProvider>
-          <App />
-        </DesignProvider>
-      </ConfigProvider>
+      <Root />
     </BrowserRouter>
   </React.StrictMode>,
 );

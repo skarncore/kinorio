@@ -395,29 +395,60 @@ def _normalize_name(value: str | None) -> str:
     return re.sub(r"[^\w]+", " ", (value or "").lower()).strip()
 
 
-def is_relevant_release(release_title: str, *names: str | None) -> bool:
+_YEAR_TOKEN = re.compile(r"\b(19|20)\d{2}\b")
+
+
+def _years_in(title: str | None) -> set[int]:
+    return {int(match.group(0)) for match in _YEAR_TOKEN.finditer(title or "")}
+
+
+def is_relevant_release(
+    release_title: str, *names: str | None, year: int | None = None
+) -> bool:
     """Относится ли релиз к искомому тайтлу (по названию или оригиналу).
 
     Индексаторы иногда игнорируют запрос и отдают популярное — например,
     на запрос «12 12 12» приходит «Записки аптекаря». Такие релизы
     отбрасываем по фразе или пересечению значимых слов.
+
+    Если известен год фильма, отсеиваем одноимённые релизы другого года:
+    «Ebenezer (1998)» не должен считаться релизом «Ebenezer» 2026. Годы,
+    входящие в само название («1917», «Blade Runner 2049»), не считаются
+    годом релиза. Допуск ±1 год: трекеры часто указывают год премьеры, а
+    TMDb — мировой прокат.
     """
     release = _normalize_name(release_title)
     if not release:
         return False
     release_words = set(release.split())
+    matched = False
     for name in names:
         normalized = _normalize_name(name)
         if not normalized:
             continue
         if normalized in release:
-            return True
+            matched = True
+            break
         words = [word for word in set(normalized.split()) if len(word) >= 3]
         if words:
             hits = sum(1 for word in words if word in release_words)
             if hits / len(words) >= 0.7:
-                return True
-    return False
+                matched = True
+                break
+    if not matched:
+        return False
+    if year:
+        name_years: set[int] = set()
+        for name in names:
+            name_years |= _years_in(name)
+        release_years = _years_in(release_title) - name_years
+        try:
+            wanted = int(year)
+        except (TypeError, ValueError):
+            return True
+        if release_years and all(abs(item - wanted) > 1 for item in release_years):
+            return False
+    return True
 
 
 def rank_releases(

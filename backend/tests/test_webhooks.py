@@ -103,3 +103,85 @@ def test_import_event_triggers_jellyfin_scan(client, monkeypatch):
 
     assert response.status_code == 200
     assert calls == ["scan"]
+
+
+def test_import_failure_records_indexer_from_history(client, monkeypatch):
+    from app.models import IndexerEvent
+    from app.services import radarr as radarr_module
+
+    class FakeRadarr:
+        def indexer_for_download(self, download_id: str) -> str:
+            assert download_id == "ABC"
+            return "Demo Indexer"
+
+    monkeypatch.setattr(radarr_module, "radarr", lambda: FakeRadarr())
+
+    movie = _title(717171, "movie")
+    _request(movie)
+
+    response = client.post(
+        "/api/webhooks/arr?token=test-token",
+        json={
+            "eventType": "ManualInteractionRequired",
+            "movie": {"tmdbId": 717171},
+            "downloadInfo": {"downloadId": "ABC", "message": "Unknown movie"},
+        },
+    )
+
+    assert response.status_code == 200
+    with SessionLocal() as db:
+        event = db.query(IndexerEvent).filter_by(tmdb_id=717171).one()
+        assert event.stage == "import"
+        assert event.reason_code == "import_mismatch"
+        assert event.indexer == "Demo Indexer"
+
+
+def test_arr_download_event_means_import_complete(client, monkeypatch):
+    """Radarr/Sonarr присылают Download, когда файл уже импортирован."""
+    from app.services import jellyfin as jellyfin_service
+
+    calls: list[str] = []
+
+    class FakeJellyfin:
+        def refresh_library(self):
+            calls.append("scan")
+
+    monkeypatch.setattr(jellyfin_service, "jellyfin", lambda: FakeJellyfin())
+
+    movie = _title(818181, "movie")
+    request_id = _request(movie)
+
+    response = client.post(
+        "/api/webhooks/arr?token=test-token",
+        json={
+            "eventType": "Download",
+            "movie": {"tmdbId": 818181},
+            "movieFile": {"relativePath": "Ebenezer.mkv"},
+        },
+    )
+
+    assert response.status_code == 200
+    assert _status(request_id) == "available"
+    assert calls == ["scan"]
+
+
+def test_arr_download_failure_is_recorded(client):
+    from app.models import IndexerEvent
+
+    movie = _title(919191, "movie")
+    _request(movie)
+
+    response = client.post(
+        "/api/webhooks/arr?token=test-token",
+        json={
+            "eventType": "DownloadFailure",
+            "movie": {"tmdbId": 919191},
+            "downloadInfo": {"downloadId": "ABC", "message": "no seeds"},
+        },
+    )
+
+    assert response.status_code == 200
+    with SessionLocal() as db:
+        event = db.query(IndexerEvent).filter_by(tmdb_id=919191).one()
+        assert event.stage == "download"
+        assert event.reason_code == "download_failed"

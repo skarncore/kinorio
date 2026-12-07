@@ -302,6 +302,59 @@ class Setting(Base):
     value_json: Mapped[str] = mapped_column(Text)
 
 
+class IndexerEvent(Base):
+    """Агрегированная проблема индексатора/скачивания/импорта."""
+
+    __tablename__ = "indexer_events"
+    __table_args__ = (
+        UniqueConstraint(
+            "tmdb_id", "media_type", "stage", "reason_code",
+            name="uq_indexer_event",
+        ),
+    )
+
+    id: Mapped[str] = mapped_column(String(32), primary_key=True, default=uuid4)
+    tmdb_id: Mapped[int] = mapped_column(Integer, index=True)
+    media_type: Mapped[str] = mapped_column(String(10), default="movie")
+    title_name: Mapped[str] = mapped_column(String(300), default="")
+    stage: Mapped[str] = mapped_column(String(20), default="search")
+    reason_code: Mapped[str] = mapped_column(String(40), index=True)
+    message: Mapped[str | None] = mapped_column(String(500), nullable=True)
+    indexer: Mapped[str | None] = mapped_column(String(120), nullable=True)
+    details_json: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict)
+    occurrences: Mapped[int] = mapped_column(Integer, default=1)
+    first_seen_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
+    last_seen_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow, index=True)
+    resolved_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+
+
+class PairingCode(Base):
+    """Одноразовый код подключения нового устройства."""
+
+    __tablename__ = "pairing_codes"
+
+    id: Mapped[str] = mapped_column(String(32), primary_key=True, default=uuid4)
+    code_hash: Mapped[str] = mapped_column(String(64), index=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
+    expires_at: Mapped[datetime] = mapped_column(DateTime)
+    used_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    device_name: Mapped[str | None] = mapped_column(String(120), nullable=True)
+
+
+class Device(Base):
+    """Устройство с отдельными Basic-учётными данными."""
+
+    __tablename__ = "devices"
+
+    id: Mapped[str] = mapped_column(String(32), primary_key=True, default=uuid4)
+    name: Mapped[str] = mapped_column(String(120))
+    username: Mapped[str] = mapped_column(String(64), unique=True, index=True)
+    password_hash: Mapped[str] = mapped_column(String(64))
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
+    last_seen_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    revoked: Mapped[bool] = mapped_column(Boolean, default=False)
+
+
 class IndexerCheck(Base):
     """Результаты периодической проверки доступности индексатора."""
 

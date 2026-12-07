@@ -1,0 +1,138 @@
+# CinePick
+
+[![CI](https://github.com/skarncore/kinorio/actions/workflows/ci.yml/badge.svg)](https://github.com/skarncore/kinorio/actions/workflows/ci.yml)
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
+
+English | [Русский](README.md)
+
+**A home cinema you actually want to watch.**
+Self-hosted web and Android TV interface for Jellyfin, Radarr, Sonarr,
+Prowlarr and qBittorrent: library, search, calendar, IPTV, requests and a
+native player for the TV.
+
+CinePick does not replace Jellyfin, Radarr, Sonarr or Prowlarr. It brings them
+together into one TV-friendly interface, so a movie can be found, chosen and
+started with a remote instead of switching between five tabs.
+
+## Demo
+
+![CinePick: home, categories, movie card and person page](docs/media/cinepick-demo.gif)
+
+[MP4 version](docs/media/cinepick-demo.mp4) · recorded in demo mode without
+connected indexers. Titles, posters and metadata come from TMDb; posters
+belong to their rights holders, CinePick is not affiliated with or endorsed
+by TMDb.
+
+## Highlights
+
+- **Native Android TV player.** Media3/ExoPlayer, AFR, AC-3/E-AC3, audio and
+  subtitle track selection, episodes, resume, retry on decoder or source errors.
+- **Library with filters.** Quality, genres, years, audio tracks, search,
+  infinite scroll. See what is on disk and what is not.
+- **Trending and categories.** Movies, series, animation and anime as separate
+  feeds, instead of one endless "everything" catalog.
+- **Release calendar.** What is in cinemas and what to wait for, with tracking
+  and a shortcut to a request.
+- **IPTV.** Playlists, EPG, channels and HLS streams in the same interface.
+- **People.** Biography, filmography, photos, family and awards from TMDb,
+  Wikidata and Russian Wikipedia.
+- **Quality and dubbing.** Radarr/Sonarr profiles, studio priorities,
+  dub/MVO/DVO/AVO, 5.1 and lossless.
+- **Integrations.** Jellyfin, Radarr, Sonarr, Prowlarr, Jellyseerr,
+  qBittorrent, TMDb and YouTube via official APIs.
+- **Cache and request budget.** Metadata, images, pages and feeds are cached;
+  preflight is budget-limited to avoid hammering public APIs.
+
+## How it looks
+
+```mermaid
+flowchart LR
+    J[Jellyfin] --> C[CinePick]
+    A[Radarr / Sonarr] --> C
+    P[Prowlarr] --> C
+    Q[qBittorrent] --> C
+    C --> W[Web / PWA]
+    C --> T[Android TV]
+```
+
+## Quick start
+
+You need Docker and a TMDb API key. Jellyfin, Radarr, Sonarr, Prowlarr and
+qBittorrent are configured in settings and may be optional.
+
+```sh
+cp .env.example .env      # fill in <CHANGE_ME_...>
+docker compose -f docker-compose.yml up -d --build
+```
+
+Open `http://localhost:8080`, set the server address and connect services in
+settings. The Torznab proxy for Radarr/Sonarr is configured via
+`TORZNAB_INDEXERS`; see [docs/INDEXERS.md](docs/INDEXERS.md).
+
+## Integrations
+
+| Service | Role |
+|---|---|
+| **Jellyfin** | library, quality, audio tracks, playback |
+| **TMDb** | catalog, metadata, posters, trailers |
+| **Prowlarr** | release search |
+| **Radarr / Sonarr** | requests and downloads |
+| **Jellyseerr** | optional requests |
+| **qBittorrent** | download progress |
+| **Android TV** | native Media3 player |
+
+Third-party licenses and terms are in [THIRD_PARTY.md](THIRD_PARTY.md).
+CinePick is not affiliated with them and is not an official client.
+
+## Requirements
+
+- Docker / Docker Compose;
+- TMDb API key;
+- Jellyfin for the library and playback;
+- Prowlarr + Radarr/Sonarr + qBittorrent for search and downloads;
+- a media library on disk accessible to the containers.
+
+## Experimental: "three picks"
+
+The "genre → three movies → trailers → final pick" flow is available in the
+UI but is not the primary path and is less battle-tested than the rest. It is
+useful when you don't want to browse the catalog, but it is not a replacement
+for a full recommendation service.
+
+## Roadmap
+
+- [ ] one-click installer;
+- [ ] first-run wizard in the web UI;
+- [ ] settings split into subsections;
+- [ ] indexer diagnostics: why a release was not picked up;
+- [ ] DTS core via tinyalsa on Android TV.
+
+## For developers
+
+```sh
+cd backend && python -m pytest
+cd frontend && npm ci && npm test && npm run build
+```
+
+The public repository is a snapshot. Issue/PR rules and security:
+[CONTRIBUTING.md](CONTRIBUTING.md), [SECURITY.md](SECURITY.md).
+
+## Versions
+
+| App | Source | Current |
+|---|---|---|
+| Server/Web | `VERSION` | `1.15.1` |
+| Android TV | `android/cinepick-tv/version` | `1.0.104` |
+
+## Third-party services
+
+CinePick works with Jellyfin, Radarr, Sonarr, Prowlarr, Jellyseerr,
+qBittorrent, TMDb and YouTube through their official APIs, does not include
+their code and is not an official client of these projects. Licenses, terms
+and trademarks are in [THIRD_PARTY.md](THIRD_PARTY.md).
+
+This product uses the TMDB API but is not endorsed or certified by TMDB.
+
+## License
+
+MIT — see [LICENSE](LICENSE).

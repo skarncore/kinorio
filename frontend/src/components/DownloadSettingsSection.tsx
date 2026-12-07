@@ -520,18 +520,24 @@ export default function DownloadSettingsSection() {
 
       <div className="download-block">
         <span className="muted">Профили в Radarr / Sonarr</span>
-        <div className="download-options">
-          {profileSelect("radarr", "Radarr · 1080p", profiles.radarr)}
-          {profileSelect("radarr_4k", "Radarr · 4K", profiles.radarr)}
-          {profileSelect("radarr_animation", "Radarr · Мультфильмы 1080p", profiles.radarr)}
-          {profileSelect("radarr_animation_4k", "Radarr · Мультфильмы 4K", profiles.radarr)}
-          {profileSelect("radarr_anime", "Radarr · Аниме 1080p", profiles.radarr)}
-          {profileSelect("radarr_anime_4k", "Radarr · Аниме 4K", profiles.radarr)}
-          {profileSelect("sonarr", "Sonarr · 1080p", profiles.sonarr)}
-          {profileSelect("sonarr_720p", "Sonarr · 720p", profiles.sonarr)}
-          {profileSelect("sonarr_4k", "Sonarr · 4K", profiles.sonarr)}
-          {profileSelect("sonarr_anime", "Sonarr · Аниме 1080p", profiles.sonarr)}
-          {profileSelect("sonarr_anime_4k", "Sonarr · Аниме 4K", profiles.sonarr)}
+        <div className="profile-groups">
+          <div className="profile-group">
+            <strong className="profile-group-title">Radarr</strong>
+            {profileSelect("radarr", "1080p", profiles.radarr)}
+            {profileSelect("radarr_4k", "4K", profiles.radarr)}
+            {profileSelect("radarr_animation", "Мультфильмы 1080p", profiles.radarr)}
+            {profileSelect("radarr_animation_4k", "Мультфильмы 4K", profiles.radarr)}
+            {profileSelect("radarr_anime", "Аниме 1080p", profiles.radarr)}
+            {profileSelect("radarr_anime_4k", "Аниме 4K", profiles.radarr)}
+          </div>
+          <div className="profile-group">
+            <strong className="profile-group-title">Sonarr</strong>
+            {profileSelect("sonarr", "1080p", profiles.sonarr)}
+            {profileSelect("sonarr_720p", "720p", profiles.sonarr)}
+            {profileSelect("sonarr_4k", "4K", profiles.sonarr)}
+            {profileSelect("sonarr_anime", "Аниме 1080p", profiles.sonarr)}
+            {profileSelect("sonarr_anime_4k", "Аниме 4K", profiles.sonarr)}
+          </div>
         </div>
         <p className="hint">
           Это профили качества, которые Radarr и Sonarr применяют при закачке.

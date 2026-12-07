@@ -204,3 +204,31 @@ def test_resolution_from_size_picks_plausible_height():
     assert resolution_from_size(int(1.4 * 2**30), 119) == 480
     assert resolution_from_size(int(57 * 2**30), 152) == 2160
     assert resolution_from_size(0) is None
+
+
+def test_relevant_release_rejects_other_year():
+    from app.quality import is_relevant_release
+
+    # Релиз 1998 года не должен считаться релизом фильма 2026 года.
+    assert not is_relevant_release(
+        "Ebenezer (1998) [AVO]", "Скрудж", "Ebenezer", year=2026
+    )
+    assert is_relevant_release(
+        "Ebenezer (2026) [1080p] [DVO]", "Скрудж", "Ebenezer", year=2026
+    )
+    # Допуск ±1: трекер и TMDb могут расходиться на год.
+    assert is_relevant_release(
+        "A Cure for Wellness (2016) BDRip", "A Cure for Wellness", year=2017
+    )
+    # Год без релиза не мешает: сравнивать нечего.
+    assert is_relevant_release("Ebenezer [AVO]", "Ebenezer", year=2026)
+
+
+def test_relevant_release_ignores_year_inside_title():
+    from app.quality import is_relevant_release
+
+    assert is_relevant_release(
+        "Blade Runner 2049 1080p BDRip", "Blade Runner 2049", year=2017
+    )
+    assert is_relevant_release("1917.2019.BDRip", "1917", year=2019)
+    assert is_relevant_release("2012 (2009) BDRip", "2012", year=2009)

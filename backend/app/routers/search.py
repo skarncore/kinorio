@@ -158,6 +158,18 @@ def title_check(
 
 
 
+@router.get("/titles/{tmdb_id}/diagnostics")
+def title_diagnostics(
+    tmdb_id: int,
+    media_type: str = Query(default="movie", pattern="^(movie|tv)$"),
+) -> dict:
+    from ..db import SessionLocal
+    from ..services import diagnostics
+
+    with SessionLocal() as db:
+        return {"events": diagnostics.title_events(db, tmdb_id, media_type)}
+
+
 @router.get("/titles/{tmdb_id}/season/{season_number}", response_model=list[EpisodeOut])
 def season_episodes(
     tmdb_id: int, season_number: int, db: Session = Depends(get_db)
