@@ -50,6 +50,10 @@ SECRETS = re.compile(
     r"AKIA[0-9A-Z]{16}|"
     r"-----BEGIN [A-Z ]*PRIVATE KEY-----"
 )
+IPTV_PROVIDER = re.compile(
+    r"iptv-host-a|iptv-host-b|tv-[0-9a-f]{10,}|185\.23\.80\.23",
+    re.IGNORECASE,
+)
 
 
 def tracked() -> list[Path]:
@@ -78,6 +82,7 @@ def main() -> int:
                 ("private IP", PRIVATE_IP),
                 ("internal host", INTERNAL),
                 ("secret", SECRETS),
+                ("IPTV provider", IPTV_PROVIDER),
             ):
                 match = pattern.search(line)
                 if match:
