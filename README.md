@@ -387,3 +387,7 @@ Torznab-прокси для Radarr/Sonarr настраивается через 
 - `docs/OVERVIEW.md` — обзор проекта: разделы, подбор, интеграции, границы.
 - `docs/PLAN.md` — план, дерево, инварианты.
 - `docs/INDEXERS.md` — настройка Torznab-прокси и индексаторов.
+
+## Лицензия
+
+MIT — см. [LICENSE](LICENSE).
