@@ -1,0 +1,727 @@
+from __future__ import annotations
+
+import logging
+import threading
+from concurrent.futures import ThreadPoolExecutor
+from typing import Any
+
+from ..cache import cache, make_key
+from ..config import get_settings
+from ..http import get_http
+from ..mocks import fixtures
+from ..quality import library_quality_label
+from .base import cached_call
+
+TICKS = 10_000_000
+
+HDR_VALUES = {"HDR", "HDR10", "HDR10+", "HLG", "DOVI", "DOLBYVISION", "DOLBY VISION"}
+
+# контейнер Jellyfin → MIME для Media3; None — пусть сниффит сам
+CONTAINER_MIME = {
+    "mkv": "video/x-matroska",
+    "webm": "video/webm",
+    "mp4": "video/mp4",
+    "m4v": "video/mp4",
+    "mov": "video/quicktime",
+    "avi": "video/x-msvideo",
+    "ts": "video/mp2t",
+    "m2ts": "video/mp2t",
+    "mpg": "video/mpeg",
+    "mpeg": "video/mpeg",
+    "flv": "video/x-flv",
+    "wmv": "video/x-ms-wmv",
+    "ogv": "video/ogg",
+}
+
+
+def mime_for_container(container: Any) -> str | None:
+    text = str(container or "").split(",")[0].strip().lower()
+    return CONTAINER_MIME.get(text)
+
+
+
+def _is_hdr(value: Any) -> bool:
+    text = str(value or "").upper()
+    return text in HDR_VALUES
+
+log = logging.getLogger(__name__)
+
+# свежий снимок библиотеки и суточный запасной на случай пересборки
+LIBRARY_STALE_TTL = 86400
+SERIES_QUALITY_WORKERS = 4
+
+_library_refresh_lock = threading.Lock()
+_library_refreshing = False
+
+
+class JellyfinClient:
+    def __init__(self) -> None:
+        self.settings = get_settings()
+        self.mock = self.settings.is_mock
+        self.enabled = self.mock or bool(self.settings.jellyfin_url and self.settings.jellyfin_api_key)
+
+    # -- helpers -----------------------------------------------------------
+    def _url(self, path: str) -> str:
+        return f"{self.settings.jellyfin_url.rstrip('/')}{path}"
+
+    @property
+    def _headers(self) -> dict[str, str]:
+        # Jellyfin 12.x rejects X-Emby-Token; MediaBrowser auth works on 10.x–12.x.
+        return {"Authorization": f'MediaBrowser Token="{self.settings.jellyfin_api_key}"'}
+
+    def _resolve_user(self) -> str | None:
+        if self.settings.jellyfin_user_id:
+            return self.settings.jellyfin_user_id
+        if not self.enabled:
+            return None
+
+        def load() -> str | None:
+            data = get_http().get_json(
+                "jellyfin", self._url("/Users"), headers=self._headers
+            )
+            users = data if isinstance(data, list) else data.get("Items", [])
+            admins = [
+                user
+                for user in users
+                if (user.get("Policy") or {}).get("IsAdministrator")
+            ]
+            picked = admins[0] if admins else (users[0] if users else None)
+            return (picked or {}).get("Id")
+
+        try:
+            return cached_call(
+                "jellyfin",
+                make_key("jellyfin", "user"),
+                86400,
+                load,
+            )
+        except Exception:
+            return None
+
+    def _items(self, params: dict[str, Any]) -> list[dict[str, Any]]:
+        user = self._resolve_user()
+        path = f"/Users/{user}/Items" if user else "/Items"
+        query = {
+            "Recursive": "true",
+            "IncludeItemTypes": "Movie,Series",
+            "Fields": "Path,ProviderIds,MediaSources,MediaStreams,UserData,OriginalTitle,DateCreated,Genres",
+            "EnableImages": "false",
+            **params,
+        }
+        data = get_http().get_json(
+            "jellyfin", self._url(path), params=query, headers=self._headers
+        )
+        return data.get("Items", [])
+
+    def _all_items(self, params: dict[str, Any]) -> list[dict[str, Any]]:
+        """Paginated fetch — avoids the 5000-item cap on large libraries."""
+        batch_size = 500
+        start = 0
+        result: list[dict[str, Any]] = []
+        while True:
+            batch = self._items({**params, "Limit": batch_size, "StartIndex": start})
+            result.extend(batch)
+            if len(batch) < batch_size:
+                break
+            start += batch_size
+        return result
+
+    def _normalize(
+        self, item: dict[str, Any], tmdb_fallback: int | None = None
+    ) -> dict[str, Any] | None:
+        provider_ids = item.get("ProviderIds") or {}
+        tmdb_raw = provider_ids.get("Tmdb")
+        tmdb_id = 0
+        if tmdb_raw:
+            try:
+                tmdb_id = int(tmdb_raw)
+            except (TypeError, ValueError):
+                tmdb_id = 0
+        elif tmdb_fallback:
+            # Jellyfin иногда не сопоставляет сериал с TMDb (новые/редкие
+            # тайтлы) и ProviderIds пуст. Без tmdb_id карточка выпадала из
+            # медиатеки; берём id из Sonarr по совпадению пути.
+            tmdb_id = int(tmdb_fallback)
+        if not tmdb_id:
+            return None
+
+        sources = item.get("MediaSources") or []
+        height = 0
+        width = 0
+        hdr = False
+        audio_tracks: list[dict[str, Any]] = []
+        for source in sources:
+            if source.get("Height"):
+                height = max(height, int(source["Height"]))
+            if source.get("Width"):
+                width = max(width, int(source["Width"]))
+            if _is_hdr(source.get("VideoRange")) or _is_hdr(source.get("VideoRangeType")):
+                hdr = True
+            for stream in source.get("MediaStreams") or []:
+                stream_type = stream.get("Type")
+                if stream_type == "Video":
+                    if stream.get("Height"):
+                        height = max(height, int(stream["Height"]))
+                    if stream.get("Width"):
+                        width = max(width, int(stream["Width"]))
+                    if _is_hdr(stream.get("VideoRange")) or _is_hdr(stream.get("VideoRangeType")):
+                        hdr = True
+                elif stream_type == "Audio":
+                    track = {
+                        "language": stream.get("Language"),
+                        "title": stream.get("DisplayTitle") or stream.get("Title"),
+                        "codec": stream.get("Codec"),
+                        "channels": int(stream["Channels"]) if stream.get("Channels") else None,
+                    }
+                    if track not in audio_tracks:
+                        audio_tracks.append(track)
+        resolution = max(width, height) or None
+
+        user_data = item.get("UserData") or {}
+        media_type = "tv" if str(item.get("Type") or "") == "Series" else "movie"
+        return {
+            "tmdb_id": tmdb_id,
+            "media_type": media_type,
+            "title": item.get("Name"),
+            "item_id": item.get("Id"),
+            "name": item.get("Name"),
+            "original_title": item.get("OriginalTitle"),
+            "year": item.get("ProductionYear"),
+            "type": item.get("Type"),
+            "height": height or None,
+            "width": width or None,
+            "resolution": resolution,
+            "hdr": hdr,
+            "audio_tracks": audio_tracks,
+            "quality": library_quality_label(resolution, hdr),
+            "genres": [str(item) for item in (item.get("Genres") or [])][:3],
+            "played": bool(user_data.get("Played")),
+            "added_at": item.get("DateCreated"),
+        }
+
+    # -- public ------------------------------------------------------------
+    def _series_quality(self, series_id: str) -> dict[str, Any]:
+        """Качество сериала по его сериям: у Series нет MediaSources."""
+        if not series_id:
+            return {"height": None, "hdr": False}
+
+        def load() -> dict[str, Any]:
+            data = get_http().get_json(
+                "jellyfin",
+                self._url(f"/Shows/{series_id}/Episodes"),
+                params={
+                    "Fields": "MediaSources,MediaStreams",
+                    "EnableImages": "false",
+                    "Limit": 2000,
+                },
+                headers=self._headers,
+            )
+            width = 0
+            height = 0
+            hdr = False
+            for row in data.get("Items") or []:
+                for source in row.get("MediaSources") or []:
+                    if source.get("Width"):
+                        width = max(width, int(source["Width"]))
+                    if source.get("Height"):
+                        height = max(height, int(source["Height"]))
+                    if _is_hdr(source.get("VideoRange")) or _is_hdr(source.get("VideoRangeType")):
+                        hdr = True
+                    for stream in source.get("MediaStreams") or []:
+                        if stream.get("Type") != "Video":
+                            continue
+                        if stream.get("Width"):
+                            width = max(width, int(stream["Width"]))
+                        if stream.get("Height"):
+                            height = max(height, int(stream["Height"]))
+                        if _is_hdr(stream.get("VideoRange")) or _is_hdr(stream.get("VideoRangeType")):
+                            hdr = True
+            # у широкоэкранных фильмов height = 800, поэтому качество считаем
+            # по большей стороне кадра
+            resolution = max(width, height) or None
+            return {"height": resolution, "hdr": hdr}
+
+        try:
+            return cached_call(
+                "jellyfin",
+                make_key("jellyfin", "series-quality", series_id),
+                3600,
+                load,
+            )
+        except Exception:
+            return {"height": None, "hdr": False}
+
+    def library(self) -> dict[int, dict[str, Any]]:
+        if self.mock:
+            result: dict[int, dict[str, Any]] = {}
+            for item in fixtures.library_items():
+                normalized = self._normalize(item)
+                if normalized:
+                    result[normalized["tmdb_id"]] = normalized
+            return result
+
+        if not self.enabled:
+            return {}
+
+        fresh_key = make_key("jellyfin", "library")
+        stale_key = make_key("jellyfin", "library-last")
+
+        fresh = cache.get(fresh_key)
+        if isinstance(fresh, dict):
+            # JSON-кэш возвращает ключи строками; наружу отдаём int.
+            return {int(key): value for key, value in fresh.items()}
+
+        stale = cache.get(stale_key)
+        if isinstance(stale, dict):
+            # отдаём прошлый снимок сразу, пересобираем в фоне
+            self._refresh_library_async()
+            return {int(key): value for key, value in stale.items()}
+
+        data = self._build_library()
+        self._store_library(data)
+        return {int(key): value for key, value in data.items()}
+
+    def _store_library(self, data: dict[int, dict[str, Any]]) -> None:
+        ttl = max(5, int(self.settings.jellyfin_library_ttl))
+        cache.set("jellyfin", make_key("jellyfin", "library"), data, ttl)
+        cache.set("jellyfin", make_key("jellyfin", "library-last"), data, LIBRARY_STALE_TTL)
+
+    @staticmethod
+    def _sonarr_tmdb_by_path() -> dict[str, int]:
+        """TMDb id сериалов Sonarr по их пути — для артефактов Jellyfin без ProviderIds."""
+        try:
+            from .sonarr import sonarr
+
+            rows = sonarr().all_series()
+        except Exception:
+            return {}
+        mapping: dict[str, int] = {}
+        for row in rows:
+            path = str(row.get("path") or "").rstrip("/").casefold()
+            tmdb_id = int(row.get("tmdbId") or 0)
+            if path and tmdb_id:
+                mapping[path] = tmdb_id
+        return mapping
+
+    def _build_library(self) -> dict[int, dict[str, Any]]:
+        """Собирает медиатеку: фильмы сразу, качество сериалов параллельно."""
+        result: dict[int, dict[str, Any]] = {}
+        series: list[dict[str, Any]] = []
+        by_path = self._sonarr_tmdb_by_path()
+        for raw in self._all_items({}):
+            fallback = None
+            if by_path:
+                path = str(raw.get("Path") or "").rstrip("/").casefold()
+                fallback = by_path.get(path)
+            normalized = self._normalize(raw, fallback)
+            if not normalized:
+                continue
+            if normalized.get("media_type") == "tv" and not normalized.get("resolution"):
+                series.append(normalized)
+            result[normalized["tmdb_id"]] = normalized
+
+        if series:
+            with ThreadPoolExecutor(max_workers=SERIES_QUALITY_WORKERS) as pool:
+                qualities = list(
+                    pool.map(
+                        lambda item: self._series_quality(str(item.get("item_id") or "")),
+                        series,
+                    )
+                )
+            for normalized, quality in zip(series, qualities):
+                height = quality.get("height")
+                if height:
+                    normalized["height"] = height
+                    normalized["resolution"] = height
+                    normalized["hdr"] = bool(quality.get("hdr"))
+                    normalized["quality"] = library_quality_label(
+                        height, bool(quality.get("hdr"))
+                    )
+        return result
+
+    def _refresh_library_async(self) -> None:
+        """Пересборка под локом: параллельные запросы не плодят сканы."""
+        global _library_refreshing
+        with _library_refresh_lock:
+            if _library_refreshing:
+                return
+            _library_refreshing = True
+
+        def run() -> None:
+            global _library_refreshing
+            try:
+                self._store_library(self._build_library())
+            except Exception:
+                log.warning("jellyfin library refresh failed", exc_info=True)
+            finally:
+                with _library_refresh_lock:
+                    _library_refreshing = False
+
+        threading.Thread(target=run, name="jellyfin-library", daemon=True).start()
+
+    @staticmethod
+    def episode_state(row: dict[str, Any]) -> dict[str, Any]:
+        """Состояние серии по данным Jellyfin: файл, просмотр, позиция."""
+        user_data = row.get("UserData") or {}
+        position = int(user_data.get("PlaybackPositionTicks") or 0) // TICKS
+        duration = int(row.get("RunTimeTicks") or 0) // TICKS
+        played = bool(user_data.get("Played"))
+        progress = None
+        if played:
+            progress = 1.0
+        elif duration > 0 and position > 0:
+            progress = round(min(1.0, position / duration), 4)
+        premiere = str(row.get("PremiereDate") or "")
+        return {
+            "in_library": bool(row.get("MediaSources")),
+            # дата выхода нужна, когда нумерация сезонов у Sonarr и TMDb разная
+            "air_date": premiere[:10] or None,
+            "watched": played,
+            "progress": progress,
+            "position_seconds": position,
+            "duration_seconds": duration,
+            "item_id": row.get("Id"),
+            "last_played": user_data.get("LastPlayedDate"),
+        }
+
+    def users(self) -> list[dict[str, Any]]:
+        """Пользователи Jellyfin: id, имя и признак администратора."""
+        if self.mock or not self.enabled:
+            return []
+        try:
+            data = get_http().get_json(
+                "jellyfin", self._url("/Users"), headers=self._headers
+            )
+        except Exception:
+            return []
+        rows = data if isinstance(data, list) else data.get("Items", [])
+        result: list[dict[str, Any]] = []
+        for row in rows or []:
+            if not isinstance(row, dict) or not row.get("Id"):
+                continue
+            result.append(
+                {
+                    "id": str(row["Id"]),
+                    "name": str(row.get("Name") or ""),
+                    "is_admin": bool((row.get("Policy") or {}).get("IsAdministrator")),
+                }
+            )
+        return result
+
+    def series_episodes(self, tmdb_id: int) -> dict[str, dict[str, Any]]:
+        """Статусы серий сериала: файл, просмотр, позиция.
+
+        Ключ — ``"<сезон>:<серия>"``. Кэш короткий: после просмотра статус
+        должен обновиться без ожидания фоновой синхронизации.
+        """
+        if self.mock or not self.enabled:
+            return {}
+        item = self.library().get(int(tmdb_id))
+        if not item or item.get("media_type") != "tv" or not item.get("item_id"):
+            return {}
+        series_id = str(item["item_id"])
+        user = self._resolve_user()
+
+        def load() -> dict[str, Any]:
+            path = (
+                f"/Users/{user}/Items"
+                if user
+                else f"/Shows/{series_id}/Episodes"
+            )
+            params: dict[str, Any] = {
+                "Fields": "MediaSources,UserData,PremiereDate",
+                "EnableImages": "false",
+            }
+            if user:
+                params.update(
+                    {
+                        "ParentId": series_id,
+                        "IncludeItemTypes": "Episode",
+                        "Recursive": "true",
+                        "Limit": 2000,
+                    }
+                )
+            data = get_http().get_json(
+                "jellyfin", self._url(path), params=params, headers=self._headers
+            )
+            rows = data.get("Items") or [] if isinstance(data, dict) else []
+            result: dict[str, Any] = {}
+            for row in rows:
+                season = int(row.get("ParentIndexNumber") or 0)
+                number = int(row.get("IndexNumber") or 0)
+                if number <= 0:
+                    continue
+                result[f"{season}:{number}"] = self.episode_state(row)
+            return result
+
+        try:
+            return cached_call(
+                "jellyfin",
+                make_key("jellyfin", "series-episodes", tmdb_id),
+                30,
+                load,
+            )
+        except Exception:
+            return {}
+
+    def history(self) -> set[int]:
+        if self.mock:
+            return fixtures.watched_tmdb_ids()
+
+        if not self.enabled:
+            return set()
+
+        def load() -> list[int]:
+            watched = set()
+            for raw in self._all_items({"Filters": "IsPlayed"}):
+                normalized = self._normalize(raw)
+                if normalized:
+                    watched.add(normalized["tmdb_id"])
+            return sorted(watched)
+
+        return set(
+            cached_call(
+                "jellyfin",
+                make_key("jellyfin", "history"),
+                self.settings.jellyfin_history_ttl,
+                load,
+            )
+        )
+
+    def refresh_library(self) -> None:
+        """Ask Jellyfin to rescan libraries after an import (best effort)."""
+        if self.mock or not self.enabled:
+            return
+        try:
+            get_http().request(
+                "jellyfin",
+                "POST",
+                self._url("/Library/Refresh"),
+                headers=self._headers,
+                retry=True,
+            )
+        except Exception:
+            return
+
+    def search(self, query: str, limit: int = 20) -> list[dict[str, Any]]:
+        if self.mock:
+            normalized = []
+            for item in fixtures.library_items():
+                name = (item.get("Name") or "").lower()
+                original = (item.get("OriginalTitle") or "").lower()
+                if query.lower() in name or query.lower() in original:
+                    result = self._normalize(item)
+                    if result:
+                        normalized.append(result)
+            return normalized[:limit]
+
+        if not self.enabled:
+            return []
+
+        def load() -> list[dict[str, Any]]:
+            results = []
+            for raw in self._items({"searchTerm": query, "Limit": limit}):
+                normalized = self._normalize(raw)
+                if normalized:
+                    results.append(normalized)
+            return results
+
+        return cached_call(
+            "jellyfin",
+            make_key("jellyfin", "search", query.lower(), limit),
+            self.settings.jellyfin_search_ttl,
+            load,
+        )
+
+    def deep_link(self, item_id: str) -> str | None:
+        if not item_id:
+            return None
+        base = self.settings.jellyfin_external_url or self.settings.jellyfin_url
+        if not base:
+            if self.mock:
+                base = "http://jellyfin.local"
+            else:
+                return None
+        # В новых версиях Jellyfin маршрут /video не работает (уводит на главную),
+        # поэтому открываем карточку: плеер запускается кнопкой Play.
+        return f"{base.rstrip('/')}/web/index.html#/details?id={item_id}"
+
+    def item(self, item_id: str) -> dict[str, Any] | None:
+        """Свежие данные элемента: позиция, длительность, контейнер."""
+        if self.mock:
+            for row in fixtures.library_items():
+                if str(row.get("Id")) == item_id:
+                    return row
+            return None
+        user = self._resolve_user()
+        path = f"/Users/{user}/Items/{item_id}" if user else f"/Items/{item_id}"
+        try:
+            data = get_http().get_json(
+                "jellyfin",
+                self._url(path),
+                headers=self._headers,
+                params={"Fields": "UserData,MediaSources,RunTimeTicks"},
+            )
+        except Exception:
+            return None
+        return data if isinstance(data, dict) else None
+
+    def series_episodes_sorted(self, series_id: str) -> list[dict[str, Any]]:
+        """Все серии сериала по порядку сезон/эпизод (для соседних серий)."""
+        if self.mock or not self.enabled:
+            return []
+        user = self._resolve_user()
+        path = f"/Users/{user}/Items" if user else f"/Shows/{series_id}/Episodes"
+        params: dict[str, Any] = {
+            "Fields": "MediaSources,UserData,RunTimeTicks",
+            "EnableImages": "false",
+            "SortBy": "ParentIndexNumber,IndexNumber",
+            "SortOrder": "Ascending",
+            "Limit": 500,
+        }
+        if user:
+            params.update(
+                {
+                    "ParentId": series_id,
+                    "IncludeItemTypes": "Episode",
+                    "Recursive": "true",
+                }
+            )
+        try:
+            data = get_http().get_json(
+                "jellyfin", self._url(path), params=params, headers=self._headers
+            )
+        except Exception:  # noqa: BLE001 — без списка кнопки просто не появятся
+            return []
+        rows = data.get("Items") if isinstance(data, dict) else None
+        return rows or []
+
+    def episode_neighbors(
+        self, item_id: str
+    ) -> tuple[dict[str, Any] | None, dict[str, Any] | None] | None:
+        """(предыдущая, следующая) серия. None — если это не эпизод сериала."""
+        if self.mock or not self.enabled:
+            return None
+        item = self.item(item_id)
+        if item is None or str(item.get("Type") or "") != "Episode":
+            return None
+        series_id = str(item.get("SeriesId") or "")
+        if not series_id:
+            return None
+        rows = [
+            row
+            for row in self.series_episodes_sorted(series_id)
+            if row.get("MediaSources")
+        ]
+        ids = [str(row.get("Id") or "") for row in rows]
+        if item_id not in ids:
+            return None
+        index = ids.index(item_id)
+        prev_row = rows[index - 1] if index > 0 else None
+        next_row = rows[index + 1] if index + 1 < len(rows) else None
+        return prev_row, next_row
+
+    def series_episode(self, series_id: str) -> dict[str, Any] | None:
+        """Серия для запуска сериала: недосмотренная, первая непросмотренная,
+        иначе первая. У Series нет MediaSources, играть нужно эпизод."""
+        if self.mock or not self.enabled:
+            return None
+        user = self._resolve_user()
+        path = (
+            f"/Users/{user}/Items"
+            if user
+            else f"/Shows/{series_id}/Episodes"
+        )
+        params: dict[str, Any] = {
+            "Fields": "MediaSources,UserData,RunTimeTicks",
+            "EnableImages": "false",
+            "SortBy": "ParentIndexNumber,IndexNumber",
+            "SortOrder": "Ascending",
+            "Limit": 500,
+        }
+        if user:
+            params.update(
+                {
+                    "ParentId": series_id,
+                    "IncludeItemTypes": "Episode",
+                    "Recursive": "true",
+                }
+            )
+        try:
+            data = get_http().get_json(
+                "jellyfin", self._url(path), params=params, headers=self._headers
+            )
+        except Exception:  # noqa: BLE001 — без серий остаётся фолбэк
+            return None
+        rows = data.get("Items") or [] if isinstance(data, dict) else []
+        if not rows:
+            return None
+
+        def state(row: dict[str, Any]) -> tuple[bool, int]:
+            user_data = row.get("UserData") or {}
+            return (
+                bool(user_data.get("Played")),
+                int(user_data.get("PlaybackPositionTicks") or 0),
+            )
+
+        for row in rows:
+            played, position = state(row)
+            if not played and position > 0:
+                return row
+        for row in rows:
+            if not state(row)[0]:
+                return row
+        return rows[0]
+
+    def stream_target(self, item_id: str) -> tuple[str, dict[str, str]]:
+        """Прямой поток Jellyfin и заголовки авторизации для прокси."""
+        return self._url(f"/Videos/{item_id}/stream?static=true"), dict(self._headers)
+
+    def update_user_data(
+        self,
+        item_id: str,
+        *,
+        position_ticks: int | None = None,
+        played: bool | None = None,
+    ) -> None:
+        """Позиция и отметка о просмотре — выбранному пользователю (D-035).
+
+        Проверено на Jellyfin 12.4: эндпоинт пишет PlaybackPositionTicks,
+        и элемент появляется в «Продолжить просмотр».
+        """
+        if self.mock:
+            return
+        user = self._resolve_user()
+        if not user:
+            raise RuntimeError("не удалось определить пользователя Jellyfin")
+        payload: dict[str, Any] = {}
+        if position_ticks is not None:
+            payload["PlaybackPositionTicks"] = max(0, int(position_ticks))
+        if played is not None:
+            payload["Played"] = bool(played)
+        if not payload:
+            return
+        get_http().request(
+            "jellyfin",
+            "POST",
+            self._url(f"/Users/{user}/Items/{item_id}/UserData"),
+            headers=self._headers,
+            json=payload,
+        )
+
+
+def library_item(
+    library: dict[int, dict[str, Any]], tmdb_id: int, media_type: str
+) -> dict[str, Any] | None:
+    """Элемент медиатеки с проверкой типа: у фильма и сериала id могут совпасть."""
+    info = library.get(int(tmdb_id))
+    if info is None:
+        return None
+    stored = str(info.get("media_type") or "").strip().lower()
+    if stored and stored != str(media_type or "").strip().lower():
+        return None
+    return info
+
+
+def jellyfin() -> JellyfinClient:
+    return JellyfinClient()
