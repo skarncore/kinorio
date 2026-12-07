@@ -384,6 +384,12 @@ Torznab-прокси для Radarr/Sonarr настраивается через 
   трекеров: Torznab-прокси настраивается через `TORZNAB_INDEXERS`
   (см. `docs/INDEXERS.md`), приоритет и доступность — в Prowlarr.
 
+## Документация
+
+- `docs/OVERVIEW.md` — обзор проекта: разделы, подбор, интеграции, границы.
+- `docs/PLAN.md` — план, дерево, инварианты.
+- `docs/INDEXERS.md` — настройка Torznab-прокси и индексаторов.
+
 ## Сторонние сервисы
 
 CinePick работает с Jellyfin, Radarr, Sonarr, Prowlarr, Jellyseerr,
@@ -392,12 +398,6 @@ qBittorrent, TMDb и YouTube через их официальные API, не в
 товарные знаки — в [THIRD_PARTY.md](THIRD_PARTY.md).
 
 This product uses the TMDB API but is not endorsed or certified by TMDB.
-
-## Документация
-
-- `docs/OVERVIEW.md` — обзор проекта: разделы, подбор, интеграции, границы.
-- `docs/PLAN.md` — план, дерево, инварианты.
-- `docs/INDEXERS.md` — настройка Torznab-прокси и индексаторов.
 
 ## Лицензия
 
