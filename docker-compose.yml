@@ -1,0 +1,90 @@
+services:
+  # PostgreSQL: api и worker пишут параллельно, SQLite держал глобальную
+  # блокировку записи (один медленный UPDATE останавливал остальные запросы).
+  db:
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-cinepick}
+      POSTGRES_USER: ${POSTGRES_USER:-cinepick}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?добавьте POSTGRES_PASSWORD в .env}
+    volumes:
+      - cinepick-pg:/var/lib/postgresql/data
+    healthcheck:
+      test:
+        [
+          "CMD-SHELL",
+          "pg_isready -U ${POSTGRES_USER:-cinepick} -d ${POSTGRES_DB:-cinepick}",
+        ]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+    restart: unless-stopped
+
+  api:
+    build:
+      context: .
+      dockerfile: backend/Dockerfile
+    # строковая форма: Synology Docker Compose 2.20 не понимает
+    # mapping-вариант с required (нужен 2.24+)
+    env_file:
+      - .env
+    environment:
+      DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:-cinepick}:${POSTGRES_PASSWORD:?}@db:5432/${POSTGRES_DB:-cinepick}
+      # общий том: кэш постеров и файловая блокировка проходов
+      DATA_DIR: /data
+      HOST: 0.0.0.0
+    volumes:
+      - cinepick-data:/data
+    expose:
+      - "8000"
+    depends_on:
+      db:
+        condition: service_healthy
+    restart: unless-stopped
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "python",
+          "-c",
+          "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/api/health')",
+        ]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+
+  web:
+    build: ./frontend
+    ports:
+      - "8080:80"
+    depends_on:
+      - api
+    restart: unless-stopped
+
+  # Optional: refresh request statuses and purge cache in the background.
+  # docker compose --profile worker up --build
+  worker:
+    build:
+      context: .
+      dockerfile: backend/Dockerfile
+    command: ["python", "-m", "app.worker"]
+    # строковая форма: Synology Docker Compose 2.20 не понимает
+    # mapping-вариант с required (нужен 2.24+)
+    env_file:
+      - .env
+    environment:
+      DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:-cinepick}:${POSTGRES_PASSWORD:?}@db:5432/${POSTGRES_DB:-cinepick}
+      DATA_DIR: /data
+    volumes:
+      - cinepick-data:/data
+    depends_on:
+      db:
+        condition: service_healthy
+      api:
+        condition: service_started
+    profiles: ["worker"]
+    restart: unless-stopped
+
+volumes:
+  cinepick-data:
+  cinepick-pg:
