@@ -38,6 +38,17 @@ by TMDb.
   Wikidata and Russian Wikipedia.
 - **Quality and dubbing.** Radarr/Sonarr profiles, studio priorities,
   dub/MVO/DVO/AVO, 5.1 and lossless.
+- **One-command install.** `install.sh` and `install.ps1` bring up the stack,
+  generate `.env` and fetch Prowlarr/Radarr/Sonarr API keys; the first-run
+  wizard checks services and helps set up Jellyfin.
+- **Android TV pairing.** A one-time code on the TV and Jellyfin Quick
+  Connect, without typing the Jellyfin password on every device.
+- **Sectioned settings.** Services, indexers, downloads, IPTV, network
+  access, Android TV, library and diagnostics instead of one long form.
+- **Indexer diagnostics.** Why a release was not found, downloaded or
+  imported, with concrete settings to check.
+- **Automatic backups.** A daily PostgreSQL dump with 14-day rotation, in its
+  own container and without relying on a NAS scheduler.
 - **Integrations.** Jellyfin, Radarr, Sonarr, Prowlarr, Jellyseerr,
   qBittorrent, TMDb and YouTube via official APIs.
 - **Cache and request budget.** Metadata, images, pages and feeds are cached;
@@ -60,14 +71,33 @@ flowchart LR
 You need Docker and a TMDb API key. Jellyfin, Radarr, Sonarr, Prowlarr and
 qBittorrent are configured in settings and may be optional.
 
+Linux/macOS:
+
+```sh
+./install.sh
+```
+
+Windows (PowerShell):
+
+```powershell
+powershell -ExecutionPolicy Bypass -File .\install.ps1
+```
+
+The installer brings up CinePick and companion services, generates `.env`
+with passwords and keys, and prints the address, login and `SETUP_TOKEN`.
+Then open `http://localhost:8080` and complete the first-run wizard: it checks
+services and helps connect Jellyfin.
+
+Manual development start:
+
 ```sh
 cp .env.example .env      # fill in <CHANGE_ME_...>
 docker compose -f docker-compose.yml up -d --build
 ```
 
-Open `http://localhost:8080`, set the server address and connect services in
-settings. The Torznab proxy for Radarr/Sonarr is configured via
-`TORZNAB_INDEXERS`; see [docs/INDEXERS.md](docs/INDEXERS.md).
+Update and backup: `./install.sh --update` and `./install.sh --backup`. The
+Torznab proxy for Radarr/Sonarr is configured via `TORZNAB_INDEXERS`; see
+[docs/INDEXERS.md](docs/INDEXERS.md).
 
 ## Integrations
 

@@ -38,6 +38,17 @@ CinePick не заменяет Jellyfin, Radarr, Sonarr или Prowlarr. Он с
   Wikidata и русской Википедии.
 - **Качество и озвучка.** Профили Radarr/Sonarr, приоритеты студий,
   дубляж/MVO/DVO/AVO, 5.1 и lossless.
+- **Установка под ключ.** `install.sh` и `install.ps1` поднимают стек,
+  генерируют `.env`, получают API-ключи Prowlarr/Radarr/Sonarr; мастер
+  первого запуска проверяет сервисы и настраивает Jellyfin.
+- **Сопряжение Android TV.** Одноразовый код на телевизоре и Jellyfin
+  Quick Connect — без ввода пароля Jellyfin на каждом устройстве.
+- **Настройки по разделам.** Сервисы, индексаторы, загрузки, IPTV, доступ
+  по сети, Android TV, медиатека и диагностика — без одной длинной формы.
+- **Диагностика индексаторов.** Почему релиз не нашёлся, не скачался или
+  не импортировался, с подсказками, какую настройку включить.
+- **Автобэкап.** Ежедневный дамп PostgreSQL с ротацией 14 дней, отдельным
+  контейнером и без планировщика NAS.
 - **Интеграции.** Jellyfin, Radarr, Sonarr, Prowlarr, Jellyseerr,
   qBittorrent, TMDb и YouTube — через официальные API.
 - **Кеш и бюджет запросов.** Метаданные, изображения, страницы и ленты
@@ -60,14 +71,33 @@ flowchart LR
 Нужен Docker и ключ TMDb API. Jellyfin, Radarr, Sonarr, Prowlarr и
 qBittorrent подключаются в настройках и могут быть необязательными.
 
+Linux/macOS:
+
+```sh
+./install.sh
+```
+
+Windows (PowerShell):
+
+```powershell
+powershell -ExecutionPolicy Bypass -File .\install.ps1
+```
+
+Установщик поднимает CinePick и companion-сервисы, генерирует `.env` с
+паролями и ключами и выводит адрес, логин и `SETUP_TOKEN`. Дальше откройте
+`http://localhost:8080` и пройдите мастер первого запуска — он проверит
+сервисы и поможет подключить Jellyfin.
+
+Ручной запуск для разработки:
+
 ```sh
 cp .env.example .env      # заполните <CHANGE_ME_...>
 docker compose -f docker-compose.yml up -d --build
 ```
 
-Откройте `http://localhost:8080`, задайте адрес сервера и подключите
-сервисы в настройках. Torznab-прокси для Radarr/Sonarr настраивается через
-`TORZNAB_INDEXERS`; подробности — в [docs/INDEXERS.md](docs/INDEXERS.md).
+Обновление и резервная копия: `./install.sh --update` и
+`./install.sh --backup`. Torznab-прокси для Radarr/Sonarr настраивается
+через `TORZNAB_INDEXERS`; подробности — в [docs/INDEXERS.md](docs/INDEXERS.md).
 
 ## Интеграции
 
