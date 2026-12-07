@@ -106,6 +106,7 @@ export default function App() {
         <Route path="/downloads" element={<DownloadsPage />} />
         <Route path="/following" element={<FollowingPage />} />
         <Route path="/settings" element={<SettingsPage />} />
+        <Route path="/setup" element={<Navigate to="/" replace />} />
         <Route path="*" element={<Navigate to="/" replace />} />
       </Routes>
     </Suspense>

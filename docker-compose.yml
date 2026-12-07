@@ -20,6 +20,44 @@ services:
       retries: 10
     restart: unless-stopped
 
+  # Ежедневный дамп PostgreSQL. Пишет в ./backups, хранит 14 дней.
+  # Живёт отдельным контейнером: не зависит от планировщика NAS и работает
+  # сразу после `docker compose up`.
+  backup:
+    image: postgres:17-alpine
+    environment:
+      PGPASSWORD: ${POSTGRES_PASSWORD:?добавьте POSTGRES_PASSWORD в .env}
+      POSTGRES_DB: ${POSTGRES_DB:-cinepick}
+      POSTGRES_USER: ${POSTGRES_USER:-cinepick}
+      BACKUP_KEEP_DAYS: ${BACKUP_KEEP_DAYS:-14}
+      BACKUP_INTERVAL: ${BACKUP_INTERVAL:-86400}
+    volumes:
+      - ./backups:/backups
+    depends_on:
+      db:
+        condition: service_healthy
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - |
+        set -u
+        mkdir -p /backups
+        while true; do
+          ts=$$(date +%Y%m%d-%H%M%S)
+          tmp="/backups/cinepick-$$ts.dump.tmp"
+          out="/backups/cinepick-$$ts.dump"
+          echo "backup: start $$ts"
+          if pg_dump -h db -U "$$POSTGRES_USER" -d "$$POSTGRES_DB" -Fc -f "$$tmp"; then
+            mv "$$tmp" "$$out"
+            echo "backup: ok $$out ($$(wc -c < "$$out") bytes)"
+          else
+            rm -f "$$tmp"
+            echo "backup: FAILED" >&2
+          fi
+          find /backups -name 'cinepick-*.dump' -mtime +"$$BACKUP_KEEP_DAYS" -delete
+          sleep "$$BACKUP_INTERVAL"
+        done
+    restart: unless-stopped
+
   api:
     build:
       context: .
@@ -56,7 +94,7 @@ services:
   web:
     build: ./frontend
     ports:
-      - "8080:80"
+      - "${WEB_PORT:-8080}:80"
     depends_on:
       - api
     restart: unless-stopped

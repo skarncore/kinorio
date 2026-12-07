@@ -66,15 +66,22 @@ class Settings(BaseSettings):
     jellyfin_url: str = ""
     jellyfin_external_url: str = ""
     jellyfin_api_key: str = ""
+    # Токен пользователя Jellyfin, полученный через Quick Connect.
+    # Используется как fallback, если отдельный API-ключ не задан.
+    jellyfin_user_token: str = ""
     jellyfin_user_id: str = ""
 
     # Prowlarr / Radarr / Sonarr / Jellyseerr
     prowlarr_url: str = ""
     prowlarr_api_key: str = ""
+    prowlarr_web_username: str = ""
+    prowlarr_web_password: str = ""
     prowlarr_movie_categories: str = "2000,2010,2020,2030,2040,2045,2050,2060"
     prowlarr_tv_categories: str = "5000,5010,5020,5030,5040,5045,5050,5060,5070,5080"
     radarr_url: str = ""
     radarr_api_key: str = ""
+    radarr_web_username: str = ""
+    radarr_web_password: str = ""
     # Профили загрузки: чекбоксы в настройках, размер считается в UI.
     telegram_bot_token: str = ""
     telegram_chat_id: str = ""
@@ -97,6 +104,12 @@ class Settings(BaseSettings):
     download_series_lossless_only: bool = False
     web_auth_user: str = "cinepick"
     web_auth_password: str = ""
+    # Bootstrap-ключ первого запуска: разрешает /api/setup по сети до того,
+    # как задан пароль веб-доступа. Локально (loopback) не требуется.
+    setup_token: str = ""
+    # Ключ шифрования секретов в runtime-настройках (Fernet). Пусто —
+    # используется SETUP_TOKEN; если нет и его, секреты пишутся как раньше.
+    secrets_key: str = ""
     # Без пароля админ-API доступен только с loopback.
     # true — осознанно разрешить анонимный доступ по сети.
     web_allow_anonymous: bool = False
@@ -140,6 +153,8 @@ class Settings(BaseSettings):
     radarr_root_folder: str = "/movies"
     sonarr_url: str = ""
     sonarr_api_key: str = ""
+    sonarr_web_username: str = ""
+    sonarr_web_password: str = ""
     sonarr_quality_profile_id: int = 1
     sonarr_quality_profile_720p_id: int = 0
     sonarr_quality_profile_4k_id: int = 5
@@ -148,6 +163,8 @@ class Settings(BaseSettings):
     sonarr_root_folder: str = "/tv"
     jellyseerr_url: str = ""
     jellyseerr_api_key: str = ""
+    jellyseerr_web_username: str = ""
+    jellyseerr_web_password: str = ""
 
     # P2 integrations (interfaces only)
     qbittorrent_url: str = ""
@@ -276,15 +293,24 @@ class Settings(BaseSettings):
         "jellyfin_url",
         "jellyfin_external_url",
         "jellyfin_api_key",
+        "jellyfin_user_token",
         "jellyfin_user_id",
         "prowlarr_url",
         "prowlarr_api_key",
+        "prowlarr_web_username",
+        "prowlarr_web_password",
         "radarr_url",
         "radarr_api_key",
+        "radarr_web_username",
+        "radarr_web_password",
         "sonarr_url",
         "sonarr_api_key",
+        "sonarr_web_username",
+        "sonarr_web_password",
         "jellyseerr_url",
         "jellyseerr_api_key",
+        "jellyseerr_web_username",
+        "jellyseerr_web_password",
         "qbittorrent_url",
         "qbittorrent_username",
         "qbittorrent_password",
@@ -294,6 +320,8 @@ class Settings(BaseSettings):
         "home_assistant_token",
         "web_auth_user",
         "web_auth_password",
+        "setup_token",
+        "secrets_key",
         "webhook_token",
         "iptv_allow_hosts",
         mode="before",

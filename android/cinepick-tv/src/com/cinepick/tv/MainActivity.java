@@ -30,6 +30,15 @@ import android.widget.LinearLayout;
 import android.widget.TextView;
 import android.widget.Toast;
 
+import org.json.JSONObject;
+
+import java.io.ByteArrayOutputStream;
+import java.io.InputStream;
+import java.io.OutputStream;
+import java.net.HttpURLConnection;
+import java.net.URL;
+import java.nio.charset.StandardCharsets;
+
 /**
  * Тонкая обёртка вокруг веб-интерфейса CinePick для Android TV.
  *
@@ -269,7 +278,7 @@ public class MainActivity extends Activity {
             webView.loadUrl(openUrl);
             checkForUpdates();
         } else if (url.isEmpty()) {
-            askForServer();
+            askForPairing();
         } else if (restored) {
             // Activity пересоздана (поворот, память) — WebView сам вернул
             // страницу и историю
@@ -521,16 +530,19 @@ public class MainActivity extends Activity {
                 .setTitle("CinePick")
                 .setItems(
                         new String[] {
-                            "Адрес сервера", "Обновить страницу", "О приложении", "Сбросить логин"
+                            "Подключить по коду", "Адрес сервера", "Обновить страницу",
+                            "О приложении", "Сбросить логин"
                         },
                         new android.content.DialogInterface.OnClickListener() {
                             @Override
                             public void onClick(android.content.DialogInterface dialog, int which) {
                                 if (which == 0) {
-                                    askForServer();
+                                    askForPairing();
                                 } else if (which == 1) {
-                                    reloadFresh();
+                                    askForServer();
                                 } else if (which == 2) {
+                                    reloadFresh();
+                                } else if (which == 3) {
                                     showAbout();
                                 } else {
                                     prefs().edit().remove(KEY_USER).remove(KEY_PASS).apply();
@@ -706,6 +718,163 @@ public class MainActivity extends Activity {
             return;
         }
         webView.reload();
+    }
+
+    private void askForPairing() {
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        int pad = (int) (16 * getResources().getDisplayMetrics().density);
+        box.setPadding(pad, pad, pad, 0);
+
+        final EditText server = new EditText(this);
+        server.setHint("Адрес сервера");
+        server.setInputType(InputType.TYPE_TEXT_VARIATION_URI);
+        server.setText(prefs().getString(KEY_URL, DEFAULT_URL));
+        final EditText code = new EditText(this);
+        code.setHint("Код сопряжения, например ABCD-EFGH");
+        code.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_CAP_CHARACTERS);
+        box.addView(server);
+        box.addView(code);
+
+        TextView hint = new TextView(this);
+        hint.setText("Код: CinePick → Настройки → Android TV → Добавить телевизор.");
+        hint.setTextSize(12);
+        hint.setPadding(0, pad / 2, 0, 0);
+        box.addView(hint);
+
+        new AlertDialog.Builder(this)
+                .setTitle("Подключение к CinePick")
+                .setView(box)
+                .setPositiveButton("Подключить", new android.content.DialogInterface.OnClickListener() {
+                    @Override
+                    public void onClick(android.content.DialogInterface dialog, int which) {
+                        pairDevice(server.getText().toString(), code.getText().toString());
+                    }
+                })
+                .setNegativeButton("Войти по логину", new android.content.DialogInterface.OnClickListener() {
+                    @Override
+                    public void onClick(android.content.DialogInterface dialog, int which) {
+                        askForServer();
+                    }
+                })
+                .setNeutralButton("Отмена", null)
+                .show();
+    }
+
+    private void pairDevice(final String rawServer, final String rawCode) {
+        String server = rawServer == null ? "" : rawServer.trim();
+        String code = rawCode == null ? "" : rawCode.trim();
+        if (server.isEmpty() || code.isEmpty()) {
+            Toast.makeText(this, "Укажите адрес и код", Toast.LENGTH_SHORT).show();
+            askForPairing();
+            return;
+        }
+        if (!server.startsWith("http://") && !server.startsWith("https://")) {
+            server = "http://" + server;
+        }
+        while (server.endsWith("/")) {
+            server = server.substring(0, server.length() - 1);
+        }
+        final String base = server;
+        final String pairingCode = code;
+        Toast.makeText(this, "Подключаем…", Toast.LENGTH_SHORT).show();
+
+        new Thread(new Runnable() {
+            @Override
+            public void run() {
+                HttpURLConnection connection = null;
+                try {
+                    URL target = new URL(base + "/api/pair/claim");
+                    connection = (HttpURLConnection) target.openConnection();
+                    connection.setConnectTimeout(10000);
+                    connection.setReadTimeout(15000);
+                    connection.setRequestMethod("POST");
+                    connection.setDoOutput(true);
+                    connection.setRequestProperty("Content-Type", "application/json");
+                    JSONObject body = new JSONObject();
+                    body.put("code", pairingCode);
+                    body.put("device_name", android.os.Build.MODEL == null
+                            ? "Android TV" : android.os.Build.MODEL);
+                    OutputStream output = connection.getOutputStream();
+                    output.write(body.toString().getBytes(StandardCharsets.UTF_8));
+                    output.close();
+
+                    int status = connection.getResponseCode();
+                    InputStream stream = status >= 200 && status < 300
+                            ? connection.getInputStream()
+                            : connection.getErrorStream();
+                    String text = readText(stream);
+                    if (status < 200 || status >= 300) {
+                        String message = "HTTP " + status;
+                        try {
+                            message = new JSONObject(text).optString("detail", message);
+                        } catch (Exception ignored) {
+                            // оставляем HTTP-код
+                        }
+                        throw new IllegalStateException(message);
+                    }
+                    JSONObject result = new JSONObject(text);
+                    final String username = result.getString("username");
+                    final String password = result.getString("password");
+                    runOnUiThread(new Runnable() {
+                        @Override
+                        public void run() {
+                            prefs().edit()
+                                    .putString(KEY_URL, base)
+                                    .putString(KEY_USER, username)
+                                    .putString(KEY_PASS, password)
+                                    .remove(KEY_LAST_URL)
+                                    .apply();
+                            hideError();
+                            webView.loadUrl(cacheBusted(base));
+                            checkForUpdates();
+                            Toast.makeText(MainActivity.this, "Телевизор подключён",
+                                    Toast.LENGTH_SHORT).show();
+                        }
+                    });
+                } catch (final Exception exc) {
+                    runOnUiThread(new Runnable() {
+                        @Override
+                        public void run() {
+                            new AlertDialog.Builder(MainActivity.this)
+                                    .setTitle("Не удалось подключить")
+                                    .setMessage(exc.getMessage())
+                                    .setPositiveButton("Повторить", new android.content.DialogInterface.OnClickListener() {
+                                        @Override
+                                        public void onClick(android.content.DialogInterface dialog, int which) {
+                                            askForPairing();
+                                        }
+                                    })
+                                    .setNegativeButton("Войти по логину", new android.content.DialogInterface.OnClickListener() {
+                                        @Override
+                                        public void onClick(android.content.DialogInterface dialog, int which) {
+                                            askForServer();
+                                        }
+                                    })
+                                    .show();
+                        }
+                    });
+                } finally {
+                    if (connection != null) {
+                        connection.disconnect();
+                    }
+                }
+            }
+        }, "cinepick-pair").start();
+    }
+
+    private static String readText(InputStream stream) throws Exception {
+        if (stream == null) {
+            return "";
+        }
+        ByteArrayOutputStream out = new ByteArrayOutputStream();
+        byte[] buffer = new byte[8192];
+        int read;
+        while ((read = stream.read(buffer)) > 0) {
+            out.write(buffer, 0, read);
+        }
+        stream.close();
+        return out.toString("UTF-8");
     }
 
     private void askForServer() {

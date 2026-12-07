@@ -64,8 +64,122 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
   return (await response.json()) as T;
 }
 
+const SETUP_TOKEN_KEY = "cinepick.setupToken";
+
+export function getSetupToken(): string {
+  try {
+    return window.localStorage.getItem(SETUP_TOKEN_KEY) ?? "";
+  } catch {
+    return "";
+  }
+}
+
+export function setSetupToken(token: string): void {
+  try {
+    if (token) window.localStorage.setItem(SETUP_TOKEN_KEY, token);
+    else window.localStorage.removeItem(SETUP_TOKEN_KEY);
+  } catch {
+    /* localStorage может быть недоступен */
+  }
+}
+
+function setupHeaders(): Record<string, string> {
+  const token = getSetupToken();
+  return token ? { "X-Setup-Token": token } : {};
+}
+
 export const api = {
   config: () => request<Config>("/api/config"),
+
+  setupStatus: () =>
+    request<import("./types").SetupStatus>("/api/setup/status"),
+
+  setupState: () =>
+    request<import("./types").SetupState>("/api/setup/state", {
+      headers: setupHeaders(),
+    }),
+
+  setupService: (
+    serviceId: string,
+    body: {
+      url?: string;
+      api_key?: string;
+      web_username?: string;
+      web_password?: string;
+    },
+  ) =>
+    request<import("./types").SetupState>(`/api/setup/services/${serviceId}`, {
+      method: "PATCH",
+      body: JSON.stringify(body),
+      headers: setupHeaders(),
+    }),
+
+  setupProgress: (step: string) =>
+    request<import("./types").SetupState>("/api/setup/progress", {
+      method: "POST",
+      body: JSON.stringify({ step }),
+      headers: setupHeaders(),
+    }),
+
+  setupJellyfinProvision: (body: {
+    url: string;
+    username: string;
+    password: string;
+  }) =>
+    request<import("./types").JellyfinUsers>("/api/setup/jellyfin/provision", {
+      method: "POST",
+      body: JSON.stringify(body),
+      headers: setupHeaders(),
+    }),
+
+  setupJellyfinUsers: () =>
+    request<import("./types").JellyfinUsers>("/api/setup/jellyfin/users", {
+      headers: setupHeaders(),
+    }),
+
+  setupJellyfinUser: (userId: string) =>
+    request<import("./types").JellyfinUsers>("/api/setup/jellyfin/user", {
+      method: "POST",
+      body: JSON.stringify({ user_id: userId }),
+      headers: setupHeaders(),
+    }),
+
+  setupWebAuth: (body: { username?: string; password?: string }) =>
+    request<import("./types").SetupState>("/api/setup/web-auth", {
+      method: "POST",
+      body: JSON.stringify(body),
+      headers: setupHeaders(),
+    }),
+
+  setupCheck: (serviceId: string) =>
+    request<{ ok: boolean; message: string }>(`/api/setup/check/${serviceId}`, {
+      method: "POST",
+      headers: setupHeaders(),
+    }),
+
+  setupQbittorrentState: () =>
+    request<import("./types").QbittorrentSetupState>("/api/setup/qbittorrent", {
+      headers: setupHeaders(),
+    }),
+
+  setupQbittorrent: (body: {
+    url?: string;
+    username?: string;
+    password?: string;
+    download_limit?: number;
+    upload_limit?: number;
+  }) =>
+    request<import("./types").QbittorrentSetupState>("/api/setup/qbittorrent", {
+      method: "POST",
+      body: JSON.stringify(body),
+      headers: setupHeaders(),
+    }),
+
+  completeSetup: () =>
+    request<import("./types").SetupState>("/api/setup/complete", {
+      method: "POST",
+      headers: setupHeaders(),
+    }),
 
   search: (
     q: string,
@@ -247,6 +361,94 @@ export const api = {
 
   indexers: () => request<IndexerAuth[]>("/api/settings/indexers"),
 
+  indexerSchema: () =>
+    request<import("./types").IndexerSchemaSummary[]>("/api/settings/indexers/schema"),
+
+  indexerSchemaDetail: (schemaId: number) =>
+    request<import("./types").IndexerSchemaDetail>(
+      `/api/settings/indexers/schema/${schemaId}`,
+    ),
+
+  indexerDiagnostics: (days = 14) =>
+    request<{ events: import("./types").IndexerDiagnosticEvent[] }>(
+      `/api/settings/indexers/diagnostics?days=${days}`,
+    ),
+
+  resolveIndexerDiagnostic: (eventId: string) =>
+    request<{ ok: boolean }>(
+      `/api/settings/indexers/diagnostics/${eventId}/resolve`,
+      { method: "PATCH" },
+    ),
+
+  titleDiagnostics: (
+    tmdbId: number,
+    mediaType: "movie" | "tv" = "movie",
+  ) =>
+    request<{ events: import("./types").IndexerDiagnosticEvent[] }>(
+      `/api/titles/${tmdbId}/diagnostics?media_type=${mediaType}`,
+    ),
+
+  indexerStatus: () =>
+    request<import("./types").IndexerStatus>("/api/settings/indexers/status"),
+
+  indexersAll: () =>
+    request<import("./types").InstalledIndexer[]>("/api/settings/indexers/all"),
+
+  indexerEdit: (indexerId: number) =>
+    request<import("./types").IndexerEdit>(
+      `/api/settings/indexers/${indexerId}/edit`,
+    ),
+
+  indexerTest: (
+    schemaId: number,
+    body: { name?: string; fields: Record<string, unknown> },
+  ) =>
+    request<{ ok: boolean; message: string }>(
+      `/api/settings/indexers/schema/${schemaId}/test`,
+      { method: "POST", body: JSON.stringify(body) },
+    ),
+
+  indexerTestExisting: (
+    indexerId: number,
+    body: { name?: string; fields: Record<string, unknown> },
+  ) =>
+    request<{ ok: boolean; message: string }>(
+      `/api/settings/indexers/${indexerId}/test`,
+      { method: "POST", body: JSON.stringify(body) },
+    ),
+
+  createProwlarrIndexer: (body: {
+    schema_id: number;
+    name: string;
+    fields: Record<string, unknown>;
+    proxy: import("./types").IndexerProxy | null;
+  }) =>
+    request<{ indexer: unknown; items: import("./types").InstalledIndexer[] }>(
+      "/api/settings/indexers",
+      { method: "POST", body: JSON.stringify(body) },
+    ),
+
+  updateProwlarrIndexer: (
+    indexerId: number,
+    body: {
+      name?: string;
+      fields: Record<string, unknown>;
+      enable?: boolean;
+      proxy: import("./types").IndexerProxy | null;
+    },
+  ) =>
+    request<{ indexer: unknown; items: import("./types").InstalledIndexer[] }>(
+      `/api/settings/indexers/${indexerId}`,
+      { method: "PUT", body: JSON.stringify(body) },
+    ),
+
+  deleteProwlarrIndexer: (indexerId: number) =>
+    request<{ items: import("./types").InstalledIndexer[] }>(
+      `/api/settings/indexers/${indexerId}`,
+      { method: "DELETE" },
+    ),
+
+
   notificationSettings: () =>
     request<NotificationSettings>("/api/settings/notifications"),
 
@@ -351,6 +553,21 @@ export const api = {
       body: JSON.stringify({ user_id: userId }),
     }),
 
+  qbittorrentSettings: () =>
+    request<import("./types").QbittorrentSetupState>("/api/settings/qbittorrent"),
+
+  updateQbittorrentSettings: (body: {
+    url?: string;
+    username?: string;
+    password?: string;
+    download_limit?: number;
+    upload_limit?: number;
+  }) =>
+    request<import("./types").QbittorrentSetupState>("/api/settings/qbittorrent", {
+      method: "PATCH",
+      body: JSON.stringify(body),
+    }),
+
   downloadSettings: () => request<DownloadSettings>("/api/settings/downloads"),
 
   updateDownloadSettings: (body: DownloadSettings) =>
@@ -428,7 +645,15 @@ export const api = {
       body: JSON.stringify(body),
     }),
 
-  updateService: (serviceId: string, body: { url?: string; api_key?: string }) =>
+  updateService: (
+    serviceId: string,
+    body: {
+      url?: string;
+      api_key?: string;
+      web_username?: string;
+      web_password?: string;
+    },
+  ) =>
     request<{
       service: { id: string };
       services: SettingsOut["services"];
@@ -436,6 +661,34 @@ export const api = {
       method: "PATCH",
       body: JSON.stringify(body),
     }),
+
+  startPairing: () =>
+    request<import("./types").PairingCodeOut>("/api/pair/start", {
+      method: "POST",
+    }),
+
+  startJellyfinQuickConnect: () =>
+    request<import("./types").QuickConnectStart>("/api/pair/jellyfin/start", {
+      method: "POST",
+    }),
+
+  pollJellyfinQuickConnect: (secret: string) =>
+    request<import("./types").QuickConnectPoll>(
+      `/api/pair/jellyfin/poll?secret=${encodeURIComponent(secret)}`,
+    ),
+
+  pairedDevices: () =>
+    request<import("./types").PairedDevice[]>("/api/pair/devices"),
+
+  revokeDevice: (deviceId: string) =>
+    request<{ ok: boolean }>(`/api/pair/devices/${deviceId}`, {
+      method: "DELETE",
+    }),
+
+  serviceWebPassword: (serviceId: string) =>
+    request<{ password: string }>(
+      `/api/settings/services/${serviceId}/web-password`,
+    ),
 
   // пути медиатеки грузятся отдельно: PATCH не должен ждать Jellyfin/arr
   settingsMedia: () => request<MediaSettings>("/api/settings/media"),

@@ -1,6 +1,7 @@
 import { Fragment, useEffect, useState } from "react";
 import { Link } from "react-router-dom";
 import { api } from "../api";
+import DownloadsDiagnostics from "../components/DownloadsDiagnostics";
 import type { DownloadItem, PendingDownload } from "../types";
 
 /** Ссылка на карточку: tmdb_id есть у фильмов и сериалов из Radarr/Sonarr. */
@@ -100,6 +101,8 @@ export default function DownloadsPage() {
         </div>
       )}
       {error && <p className="form-error">{error}</p>}
+
+      <DownloadsDiagnostics />
 
       {pending.length > 0 && (
         <section className="pending-block">

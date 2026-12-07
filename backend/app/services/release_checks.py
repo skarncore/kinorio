@@ -207,6 +207,27 @@ def check_title(
         ttl = min(ttl, 600)
     cache.set(CACHE_SERVICE, _key(media_type, tmdb_id), payload, ttl)
 
+    try:
+        from ..db import SessionLocal
+        from . import diagnostics
+
+        with SessionLocal() as db:
+            diagnostics.record_release_outcome(
+                db,
+                tmdb_id=int(tmdb_id),
+                media_type=media_type,
+                title_name=title,
+                state=outcome.state,
+                warning=outcome.warning,
+                profile=quality_profile,
+                indexer=str(release.get("indexer") or "") or None,
+                release_count=len(payload.get("releases") or []),
+                dropped=getattr(outcome, "dropped", None) or [],
+                indexers=getattr(outcome, "indexers", None) or [],
+            )
+    except Exception:
+        log.warning("diagnostics: release outcome not saved", exc_info=True)
+
     # Проверка нашла релиз — если по тайтлу висит заявка, запускаем поиск
     # в Radarr/Sonarr. Кэш preflight при этом не трогаем.
     if outcome.state in ("ok", "quality_unknown"):

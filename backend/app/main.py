@@ -15,8 +15,9 @@ from fastapi.staticfiles import StaticFiles
 from .cache import cache
 from .config import get_settings
 from .db import SessionLocal, init_db
+from .device_auth import verify_token
 from .http import UpstreamError, reset_http
-from .models import User
+from .models import Device, User
 from .version import __version__
 from .routers import (
     analytics,
@@ -27,6 +28,7 @@ from .routers import (
     images,
     iptv,
     library,
+    pairing,
     people,
     playback,
     requests,
@@ -34,6 +36,7 @@ from .routers import (
     series,
     sessions,
     settings as settings_router,
+    setup as setup_router,
     system,
     torznab,
     watchlist,
@@ -81,6 +84,9 @@ async def lifespan(app: FastAPI):
         level=logging.INFO,
         format="%(asctime)s %(levelname)s %(name)s: %(message)s",
     )
+    from .logging_utils import install_log_redaction
+
+    install_log_redaction()
     init_db()
     _ensure_user()
     from .runtime_settings import load_overrides
@@ -167,18 +173,51 @@ def create_app() -> FastAPI:
         settings = get_settings()
         password = (settings.web_auth_password or "").strip()
         path = request.url.path
+        request.state.auth_type = "public"
         if (
             path.startswith("/torznab")
             or path.startswith("/api/webhooks")
             or path.startswith("/api/app/")
+            or path.startswith("/api/setup")
+            or path == "/api/pair/claim"
             or path == "/api/health"
         ):
             return await call_next(request)
         client = request.client.host if request.client else ""
         if client in ("127.0.0.1", "::1"):
+            request.state.auth_type = "local"
             return await call_next(request)
+
+        user = ""
+        pwd = ""
+        header = request.headers.get("authorization", "")
+        if header.startswith("Basic "):
+            try:
+                decoded = base64.b64decode(header[6:]).decode("utf-8", "ignore")
+            except Exception:
+                decoded = ""
+            user, _, pwd = decoded.partition(":")
+
+        if user.startswith("tv-"):
+            with SessionLocal() as db:
+                device = (
+                    db.query(Device)
+                    .filter(Device.username == user, Device.revoked.is_(False))
+                    .first()
+                )
+                if device is not None and verify_token(pwd, device.password_hash):
+                    request.state.auth_type = "device"
+                    request.state.device_id = device.id
+                    return await call_next(request)
+            return Response(
+                status_code=401,
+                content="Устройство отозвано или пароль неверен",
+                headers={"WWW-Authenticate": 'Basic realm="CinePick"'},
+            )
+
         if not password:
             if settings.web_allow_anonymous:
+                request.state.auth_type = "anonymous"
                 return await call_next(request)
             # fail-closed: без пароля админ-API доступен только с loopback
             return Response(
@@ -189,18 +228,12 @@ def create_app() -> FastAPI:
                 ),
                 media_type="text/plain",
             )
-        header = request.headers.get("authorization", "")
-        if header.startswith("Basic "):
-            try:
-                decoded = base64.b64decode(header[6:]).decode("utf-8", "ignore")
-            except Exception:
-                decoded = ""
-            user, _, pwd = decoded.partition(":")
-            username = settings.web_auth_user or "cinepick"
-            if secrets.compare_digest(user, username) and secrets.compare_digest(
-                pwd, password
-            ):
-                return await call_next(request)
+        username = settings.web_auth_user or "cinepick"
+        if user and secrets.compare_digest(user, username) and secrets.compare_digest(
+            pwd, password
+        ):
+            request.state.auth_type = "web"
+            return await call_next(request)
         return Response(
             status_code=401,
             content="Требуется авторизация",
@@ -226,10 +259,12 @@ def create_app() -> FastAPI:
         watchlist,
         analytics,
         library,
+        pairing,
         people,
         playback,
         webhooks,
         settings_router,
+        setup_router,
         downloads,
         series,
         catalog,

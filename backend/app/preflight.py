@@ -31,6 +31,9 @@ class PreflightResult:
     all_releases: list[dict[str, Any]] = field(default_factory=list)
     warning: str | None = None
     cached: bool = False
+    # релизы, отброшенные фильтром названий, и индексаторы, которые их отдали
+    dropped: list[dict[str, Any]] = field(default_factory=list)
+    indexers: list[dict[str, Any]] = field(default_factory=list)
 
     @property
     def preflight_flag(self) -> str:
@@ -64,16 +67,53 @@ def _evaluate(
         ]
     if not releases:
         return PreflightResult("no_release", cached=cached)
+    raw_releases = releases
     if candidate:
         names = [candidate.get("title"), candidate.get("original_title")]
         names.extend(candidate.get("alt_titles") or [])
         releases = [
             release
             for release in releases
-            if is_relevant_release(str(release.get("title") or ""), *names)
+            if is_relevant_release(
+                str(release.get("title") or ""),
+                *names,
+                year=candidate.get("year"),
+            )
         ]
     if not releases:
-        return PreflightResult("no_release", cached=cached)
+        warning = None
+        all_releases: list[dict[str, Any]] = []
+        dropped: list[dict[str, Any]] = []
+        indexers: list[dict[str, Any]] = []
+        if candidate and raw_releases:
+            warning = (
+                f"Релизы есть ({len(raw_releases)}), но название не сопоставилось"
+            )
+            all_releases = raw_releases
+            dropped = [
+                {
+                    "title": str(release.get("title") or "")[:300],
+                    "indexer": str(release.get("indexer") or ""),
+                }
+                for release in raw_releases[:5]
+            ]
+            seen: set[tuple[str, str]] = set()
+            for release in raw_releases:
+                name = str(release.get("indexer") or "").strip()
+                raw_id = release.get("indexerId")
+                key = (name.lower(), str(raw_id or ""))
+                if key in seen or (not name and raw_id is None):
+                    continue
+                seen.add(key)
+                indexers.append({"name": name, "id": raw_id})
+        return PreflightResult(
+            "no_release",
+            warning=warning,
+            all_releases=all_releases,
+            dropped=dropped,
+            indexers=indexers,
+            cached=cached,
+        )
     ranked = rank_releases(releases, profile)
     release, verdict = pick_best_release(releases, profile)
     if verdict is None:

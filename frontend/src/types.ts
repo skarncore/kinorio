@@ -248,6 +248,9 @@ export interface ServiceSettings {
   key_set: boolean;
   key_masked: string;
   configured: boolean;
+  web_username: string;
+  web_password_set: boolean;
+  web_password_masked: string;
 }
 
 export interface MediaSettings {
@@ -526,6 +529,30 @@ export interface SettingsOut {
   media: MediaSettings;
 }
 
+export interface SetupStatus {
+  complete: boolean;
+  configured: boolean;
+  mock_mode: boolean;
+}
+
+export interface SetupState {
+  complete: boolean;
+  configured: boolean;
+  mock_mode: boolean;
+  last_step: string | null;
+  services: ServiceSettings[];
+}
+
+export interface QbittorrentSetupState {
+  url: string;
+  username: string;
+  password_set: boolean;
+  download: number;
+  upload: number;
+  reachable: boolean;
+  message: string | null;
+}
+
 export interface SearchResponse {
   query: string;
   scope: string;
@@ -727,4 +754,157 @@ export interface ServiceChecks {
   checked_at?: string;
   qbittorrent?: ServiceCheck;
   sonarr_episode?: ServiceCheck;
+}
+
+export interface IndexerSchemaSummary {
+  id: number;
+  name: string;
+  definition_name: string;
+  description: string;
+  language: string;
+  privacy: string;
+  protocol: string;
+  supports_search: boolean;
+  implementation: string;
+}
+
+export interface IndexerFieldOption {
+  value: unknown;
+  name: string;
+}
+
+export interface IndexerField {
+  name: string;
+  label: string | null;
+  help_text: string | null;
+  type: string;
+  value: unknown;
+  advanced: boolean;
+  privacy: string | null;
+  unit: string | null;
+  is_float: boolean;
+  select_options: IndexerFieldOption[];
+  text: string | null;
+  has_value?: boolean;
+}
+
+export interface IndexerSchemaDetail {
+  id: number;
+  name: string;
+  definition_name: string;
+  description: string;
+  language: string;
+  privacy: string;
+  info_link: string | null;
+  fields: IndexerField[];
+}
+
+export interface IndexerEdit {
+  id: number;
+  name: string;
+  definition_name: string;
+  description: string;
+  privacy: string;
+  language: string;
+  enable: boolean;
+  priority: number;
+  info_link: string | null;
+  fields: IndexerField[];
+}
+
+export interface IndexerProxy {
+  enabled?: boolean;
+  slug: string;
+  media: string;
+  profile: string;
+  channel_title: string;
+  priority: number;
+  watch: boolean;
+}
+
+export interface InstalledIndexer {
+  id: number;
+  name: string;
+  enable: boolean;
+  privacy: string;
+  protocol: string;
+  implementation: string;
+  supports_search: boolean;
+  auth_fields: string[];
+  proxy: IndexerProxy[];
+  is_proxy: boolean;
+  base_url: string;
+  torznab_slug?: string | null;
+  source_indexer_id?: number | null;
+}
+
+export interface IndexerIssue {
+  id: number;
+  name: string;
+  reason: string;
+  detail: string;
+  disabled_till: string;
+  escalation_level: number;
+}
+
+export interface IndexerStatus {
+  disabled: IndexerIssue[];
+  health: { source: string | null; type: string | null; message: string | null }[];
+}
+
+
+export interface PairingCodeOut {
+  code: string;
+  expires_at: string;
+}
+
+export interface PairedDevice {
+  id: string;
+  name: string;
+  username: string;
+  created_at: string;
+  last_seen_at: string | null;
+  revoked: boolean;
+}
+
+
+export interface QuickConnectStart {
+  code: string;
+  secret: string;
+}
+
+export interface QuickConnectPoll {
+  status: "pending" | "ok";
+  user_id: string | null;
+  user_name: string | null;
+}
+
+
+export interface DiagnosticSetting {
+  where: string;
+  name: string;
+  value: string;
+}
+
+export interface DiagnosticRecommendation {
+  title: string;
+  why: string;
+  actions: string[];
+  settings: DiagnosticSetting[];
+}
+
+export interface IndexerDiagnosticEvent {
+  id: string;
+  tmdb_id: number;
+  media_type: string;
+  title_name: string;
+  stage: "search" | "download" | "import";
+  reason_code: string;
+  message: string | null;
+  indexer: string | null;
+  occurrences: number;
+  first_seen_at: string;
+  last_seen_at: string;
+  resolved: boolean;
+  recommendation: DiagnosticRecommendation;
 }

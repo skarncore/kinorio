@@ -31,6 +31,10 @@ data/
 *.db-wal
 *.db-shm
 
+# Installer media/downloads (root only; docs/media остаётся в git)
+/media/
+/downloads/
+
 # Logs
 *.log
 
@@ -42,6 +46,9 @@ android/cinepick-tv/.gradle/
 android/cinepick-tv/.tooling/
 android/cinepick-tv/out/
 android/cinepick-tv/local.properties
+
+# Database dumps
+backups/
 
 # Public build artifacts
 android/cinepick-tv/build/

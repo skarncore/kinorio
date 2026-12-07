@@ -1,11 +1,14 @@
 from __future__ import annotations
 
+import logging
 from typing import Any
 
 from ..cache import make_key
 from ..config import get_settings
 from ..http import UpstreamError, get_http
-from .base import cached_call, memoized
+from .base import cached_call, download_id_key, indexer_from_history, memoized
+
+log = logging.getLogger(__name__)
 
 
 class RadarrClient:
@@ -129,11 +132,7 @@ class RadarrClient:
         Нужен, чтобы удаление записи из очереди не выглядело как успешный
         импорт: Radarr убирает её и при импорте, и при ручном удалении.
         """
-        wanted = str(download_id or "").strip()
-        if len(wanted) == 40 and all(c in "0123456789abcdefABCDEF" for c in wanted):
-            # DownloadRecord хранит хеш в нижнем регистре, Radarr — в верхнем,
-            # а фильтр истории чувствителен к регистру.
-            wanted = wanted.upper()
+        wanted = download_id_key(download_id)
         if self.mock or not self.enabled or not wanted:
             return None
         try:
@@ -152,6 +151,27 @@ class RadarrClient:
             log.warning("radarr history for %s failed", wanted, exc_info=True)
             return None
         return bool((data or {}).get("records"))
+
+    def indexer_for_download(self, download_id: str) -> str | None:
+        """Индексер, который отдал торрент: запись `grabbed` в истории.
+
+        Нужен, когда Radarr не смог импортировать файл: в вебхуке имени
+        индексатора нет, а в истории оно сохраняется рядом с `downloadId`.
+        """
+        wanted = download_id_key(download_id)
+        if self.mock or not self.enabled or not wanted:
+            return None
+        try:
+            data = get_http().get_json(
+                "radarr",
+                f"{self.settings.radarr_url.rstrip('/')}/api/v3/history",
+                params={"downloadId": wanted, "pageSize": 10},
+                headers=self._headers,
+            )
+        except Exception:
+            log.warning("radarr history for %s failed", wanted, exc_info=True)
+            return None
+        return indexer_from_history(data)
 
     def quality_profile(self, profile_id: int) -> dict[str, Any]:
         """Профиль качества Radarr целиком (allowed-качества и CF)."""

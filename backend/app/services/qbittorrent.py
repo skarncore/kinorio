@@ -15,6 +15,13 @@ _cookie_at: float = 0.0
 _COOKIE_TTL = 600.0
 
 
+def reset_session() -> None:
+    """Сбросить закэшированный SID после смены адреса или учётных данных."""
+    global _cookie, _cookie_at
+    _cookie = None
+    _cookie_at = 0.0
+
+
 class QBittorrentClient:
     """Minimal WebUI API client: pause/resume downloads by torrent hash."""
 

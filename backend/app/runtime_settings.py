@@ -9,6 +9,7 @@ from sqlalchemy.orm import Session
 from .config import get_settings
 from .db import SessionLocal
 from .models import Setting
+from .secrets import decrypt_secrets, encrypt_secrets
 
 OVERRIDES_KEY = "runtime_overrides"
 
@@ -16,10 +17,34 @@ OVERRIDES_KEY = "runtime_overrides"
 SERVICES: tuple[dict[str, Any], ...] = (
     {"id": "tmdb", "name": "TMDb", "url": "tmdb_base_url", "keys": ("tmdb_access_token",)},
     {"id": "jellyfin", "name": "Jellyfin", "url": "jellyfin_url", "keys": ("jellyfin_api_key",)},
-    {"id": "prowlarr", "name": "Prowlarr", "url": "prowlarr_url", "keys": ("prowlarr_api_key",)},
-    {"id": "radarr", "name": "Radarr", "url": "radarr_url", "keys": ("radarr_api_key",)},
-    {"id": "sonarr", "name": "Sonarr", "url": "sonarr_url", "keys": ("sonarr_api_key",)},
-    {"id": "jellyseerr", "name": "Jellyseerr", "url": "jellyseerr_url", "keys": ("jellyseerr_api_key",)},
+    {
+        "id": "prowlarr",
+        "name": "Prowlarr",
+        "url": "prowlarr_url",
+        "keys": ("prowlarr_api_key",),
+        "web": ("prowlarr_web_username", "prowlarr_web_password"),
+    },
+    {
+        "id": "radarr",
+        "name": "Radarr",
+        "url": "radarr_url",
+        "keys": ("radarr_api_key",),
+        "web": ("radarr_web_username", "radarr_web_password"),
+    },
+    {
+        "id": "sonarr",
+        "name": "Sonarr",
+        "url": "sonarr_url",
+        "keys": ("sonarr_api_key",),
+        "web": ("sonarr_web_username", "sonarr_web_password"),
+    },
+    {
+        "id": "jellyseerr",
+        "name": "Jellyseerr",
+        "url": "jellyseerr_url",
+        "keys": ("jellyseerr_api_key",),
+        "web": ("jellyseerr_web_username", "jellyseerr_web_password"),
+    },
 )
 
 _originals: dict[str, Any] = {}
@@ -65,19 +90,24 @@ def apply_overrides(overrides: dict[str, Any]) -> None:
         _set(settings, field, value)
 
 
+def _load_overrides(db: Session) -> dict[str, Any]:
+    row = db.get(Setting, OVERRIDES_KEY)
+    if row is None:
+        return {}
+    try:
+        data = json.loads(row.value_json)
+    except ValueError:
+        return {}
+    if not isinstance(data, dict):
+        return {}
+    return decrypt_secrets(data)
+
+
 def load_overrides() -> dict[str, Any]:
     with SessionLocal() as db:
-        row = db.get(Setting, OVERRIDES_KEY)
-        if row is None:
-            return {}
-        try:
-            data = json.loads(row.value_json)
-        except ValueError:
-            return {}
-    if isinstance(data, dict):
-        apply_overrides(data)
-        return data
-    return {}
+        data = _load_overrides(db)
+    apply_overrides(data)
+    return data
 
 
 def _save_overrides(db: Session, overrides: dict[str, Any]) -> None:
@@ -94,18 +124,10 @@ def save_settings(db: Session, values: dict[str, Any]) -> None:
     """Сохраняет пачку переопределений одной записью (атомарно)."""
     if not values:
         return
-    row = db.get(Setting, OVERRIDES_KEY)
-    overrides: dict[str, Any] = {}
-    if row is not None:
-        try:
-            loaded = json.loads(row.value_json)
-            if isinstance(loaded, dict):
-                overrides = loaded
-        except ValueError:
-            overrides = {}
+    overrides = _load_overrides(db)
     overrides.update(values)
     apply_overrides(overrides)
-    _save_overrides(db, overrides)
+    _save_overrides(db, encrypt_secrets(overrides))
 
 
 def save_setting(db: Session, field: str, value: Any) -> None:
@@ -114,18 +136,10 @@ def save_setting(db: Session, field: str, value: Any) -> None:
 
 
 def save_release_check_time(db: Session, value: str) -> None:
-    row = db.get(Setting, OVERRIDES_KEY)
-    overrides: dict[str, Any] = {}
-    if row is not None:
-        try:
-            loaded = json.loads(row.value_json)
-            if isinstance(loaded, dict):
-                overrides = loaded
-        except ValueError:
-            overrides = {}
+    overrides = _load_overrides(db)
     overrides["release_check_time"] = value
     apply_overrides(overrides)
-    _save_overrides(db, overrides)
+    _save_overrides(db, encrypt_secrets(overrides))
 
 
 def save_service(
@@ -134,20 +148,14 @@ def save_service(
     *,
     url: str | None = None,
     api_key: str | None = None,
+    web_username: str | None = None,
+    web_password: str | None = None,
 ) -> dict[str, Any]:
     service = service_by_id(service_id)
     if service is None:
         raise ValueError(f"unknown service '{service_id}'")
 
-    row = db.get(Setting, OVERRIDES_KEY)
-    overrides: dict[str, Any] = {}
-    if row is not None:
-        try:
-            loaded = json.loads(row.value_json)
-            if isinstance(loaded, dict):
-                overrides = loaded
-        except ValueError:
-            overrides = {}
+    overrides = _load_overrides(db)
 
     if url is not None:
         new_url = url.strip().rstrip("/")
@@ -164,6 +172,12 @@ def save_service(
                 "Адрес сервиса указывает на другой хост — введите ключ заново"
             )
         overrides[service["url"]] = new_url
+    web = service.get("web")
+    if web and web_username is not None:
+        overrides[web[0]] = web_username.strip()
+    if web and web_password:
+        overrides[web[1]] = web_password
+
     if api_key:
         key = api_key.strip()
         if service_id == "tmdb":
@@ -178,7 +192,7 @@ def save_service(
             overrides[service["keys"][0]] = key
 
     apply_overrides(overrides)
-    _save_overrides(db, overrides)
+    _save_overrides(db, encrypt_secrets(overrides))
     return service_view(service, overrides)
 
 
@@ -188,9 +202,14 @@ def service_view(service: dict[str, Any], overrides: dict[str, Any] | None = Non
     key = ""
     if service["id"] == "tmdb":
         key = settings.tmdb_access_token or settings.tmdb_api_key
+    elif service["id"] == "jellyfin":
+        key = settings.jellyfin_api_key or settings.jellyfin_user_token
     else:
         key = str(getattr(settings, service["keys"][0], "") or "")
     configured = bool(url and key)
+    web = service.get("web")
+    web_username = str(getattr(settings, web[0], "") or "") if web else ""
+    web_password = str(getattr(settings, web[1], "") or "") if web else ""
     return {
         "id": service["id"],
         "name": service["name"],
@@ -198,6 +217,9 @@ def service_view(service: dict[str, Any], overrides: dict[str, Any] | None = Non
         "key_set": bool(key),
         "key_masked": mask(key),
         "configured": configured,
+        "web_username": web_username,
+        "web_password_set": bool(web_password),
+        "web_password_masked": mask(web_password),
     }
 
 

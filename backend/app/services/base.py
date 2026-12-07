@@ -16,6 +16,33 @@ _memo_locks: dict[str, threading.Lock] = {}
 _memo_guard = threading.Lock()
 
 
+def download_id_key(download_id: str) -> str:
+    """Хеш торрента в том виде, в каком его ищет история Radarr/Sonarr.
+
+    `DownloadRecord` хранит хеш в нижнем регистре, arr — в верхнем, а
+    фильтр истории чувствителен к регистру.
+    """
+    wanted = str(download_id or "").strip()
+    if len(wanted) == 40 and all(c in "0123456789abcdefABCDEF" for c in wanted):
+        wanted = wanted.upper()
+    return wanted
+
+
+def indexer_from_history(data: Any) -> str | None:
+    """Имя индексатора из записи истории arr (`data.indexer`)."""
+    records = data.get("records") if isinstance(data, dict) else None
+    for record in records or []:
+        if not isinstance(record, dict):
+            continue
+        info = record.get("data")
+        if not isinstance(info, dict):
+            continue
+        name = str(info.get("indexer") or "").strip()
+        if name:
+            return name
+    return None
+
+
 def memoized(key: str, ttl: float, loader: Callable[[], Any]) -> Any:
     """Короткий TTL-кэш в памяти процесса для частых опросов arr.
 
