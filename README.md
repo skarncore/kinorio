@@ -66,6 +66,45 @@ flowchart LR
     C --> T[Android TV]
 ```
 
+## Совсем с нуля
+
+Если Docker ещё не установлен и непонятно, с чего начать — вот весь путь.
+
+1. **Установи Docker Desktop** — [docker.com](https://www.docker.com/products/docker-desktop/). Запусти его и дождись, пока он напишет, что работает.
+2. **Скачай CinePick.** С git:
+
+   ```sh
+   git clone https://github.com/skarncore/kinorio.git
+   ```
+
+   Без git: на странице репозитория **Code → Download ZIP**, распакуй архив.
+3. **Открой терминал в папке CinePick.** В Finder или проводнике: правой кнопкой по папке → «Новый терминал в папке» (Windows) / «Открыть терминал» (macOS).
+4. **Запусти установщик.**
+
+   macOS / Linux:
+
+   ```sh
+   ./install.sh
+   ```
+
+   Если пишет «Permission denied»: `chmod +x install.sh`, затем снова `./install.sh`.
+
+   Windows (PowerShell в этой же папке):
+
+   ```powershell
+   powershell -ExecutionPolicy Bypass -File .\install.ps1
+   ```
+5. **Подожди 5–15 минут.** Скачиваются образы. В конце появится «Готово», адрес, логин, пароль и `SETUP_TOKEN`.
+6. **Открой адрес в браузере** (обычно `http://localhost:8080` или `http://<IP>:8080`), войди с логином и паролем из вывода и пройди мастер. Ключ TMDb можно получить на [themoviedb.org/settings/api](https://www.themoviedb.org/settings/api).
+
+Установщик сам поднимает CinePick, Jellyfin, Radarr, Sonarr, Prowlarr и qBittorrent и получает их API-ключи. Вручную подключать ничего не нужно.
+
+Если что-то пошло не так:
+
+- «Docker не найден» — Docker Desktop не запущен;
+- порт занят — задай другой: `WEB_PORT=8081 ./install.sh`, в PowerShell — `$env:WEB_PORT=8081; .\install.ps1`;
+- повторный запуск — просто `./install.sh`: он обновит стек и не тронет пароли.
+
 ## Быстрый старт
 
 Нужен Docker и ключ TMDb API. Jellyfin, Radarr, Sonarr, Prowlarr и
