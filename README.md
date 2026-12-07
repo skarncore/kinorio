@@ -195,7 +195,7 @@ cd frontend && npm ci && npm test && npm run build
 
 | Приложение | Источник | Сейчас |
 |---|---|---|
-| Server/Web | `VERSION` | `1.19.0` |
+| Server/Web | `VERSION` | `1.18.2` |
 | Android TV | `android/cinepick-tv/version` | `1.0.105` |
 
 ## Сторонние сервисы
