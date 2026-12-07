@@ -51,7 +51,7 @@ public class MainActivity extends Activity {
     public static final String EXTRA_OPEN_URL = "open_url";
     // внутреннее имя CinePick в домашней сети; при первом запуске можно
     // заменить на любой адрес — он сохраняется в настройках приложения
-    private static final String DEFAULT_URL = "http://cinepick.local";
+    private static final String DEFAULT_URL = "http://192.0.2.10:8000";
 
     private WebView webView;
     private WebChromeClient chromeClient;
@@ -715,7 +715,7 @@ public class MainActivity extends Activity {
 
         new AlertDialog.Builder(this)
                 .setTitle("Адрес CinePick")
-                .setMessage("Например: http://cinepick.local или http://server.local:8088")
+                .setMessage("Например: http://192.0.2.10:8000 или http://server.local:8088")
                 .setView(input)
                 .setPositiveButton("Сохранить", new android.content.DialogInterface.OnClickListener() {
                     @Override

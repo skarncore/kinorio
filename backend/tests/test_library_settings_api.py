@@ -56,7 +56,7 @@ def test_settings_patch_updates_runtime_and_persists(client, monkeypatch):
 
     response = client.patch(
         "/api/settings/services/jellyfin",
-        json={"url": "http://jellyfin.local:8096", "api_key": "secret-key-1234"},
+        json={"url": "http://jellyfin.local:8096", "api_key": "test-key-1234"},
     )
     assert response.status_code == 200
     service = response.json()["service"]
@@ -64,7 +64,7 @@ def test_settings_patch_updates_runtime_and_persists(client, monkeypatch):
     assert service["key_masked"] == "••••1234"
 
     assert get_settings().jellyfin_url == "http://jellyfin.local:8096"
-    assert get_settings().jellyfin_api_key == "secret-key-1234"
+    assert get_settings().jellyfin_api_key == "test-key-1234"
 
     view = client.get("/api/settings").json()
     jellyfin = next(item for item in view["services"] if item["id"] == "jellyfin")
