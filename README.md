@@ -3,6 +3,8 @@
 [![CI](https://github.com/skarncore/kinorio/actions/workflows/ci.yml/badge.svg)](https://github.com/skarncore/kinorio/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 
+[English](README.en.md) | Русский
+
 **Домашний кинотеатр, в котором хочется смотреть.**
 Self-hosted веб- и Android TV-интерфейс для Jellyfin, Radarr, Sonarr,
 Prowlarr и qBittorrent: медиатека, поиск, календарь, IPTV, заявки и
