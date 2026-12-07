@@ -78,6 +78,34 @@ export default function ScreenDiagnostics() {
     persist(scale, value);
   };
   const [shared, setShared] = useState(false);
+  const [logBusy, setLogBusy] = useState(false);
+  const [logError, setLogError] = useState<string | null>(null);
+
+  const downloadLogs = async () => {
+    setLogBusy(true);
+    setLogError(null);
+    try {
+      const response = await fetch("/api/settings/diagnostics/logs");
+      if (!response.ok) {
+        throw new Error(`Не удалось собрать логи (HTTP ${response.status})`);
+      }
+      const blob = await response.blob();
+      const url = URL.createObjectURL(blob);
+      const link = document.createElement("a");
+      link.href = url;
+      link.download = "cinepick-logs.zip";
+      document.body.appendChild(link);
+      link.click();
+      link.remove();
+      URL.revokeObjectURL(url);
+    } catch (err) {
+      setLogError(
+        err instanceof Error ? err.message : "Не удалось собрать логи",
+      );
+    } finally {
+      setLogBusy(false);
+    }
+  };
   const [db, setDb] = useState<{
     queries: number;
     slow: number;
@@ -209,6 +237,26 @@ export default function ScreenDiagnostics() {
           <dd className="diag-ua">{ua}</dd>
         </div>
       </dl>
+      <div className="settings-row recheck-row">
+        <div className="settings-head">
+          <strong>Логи для поддержки</strong>
+        </div>
+        <p className="hint">
+          Архив с логами CinePick, Prowlarr, Radarr, Sonarr, Jellyfin и
+          qBittorrent. Секреты и токены перед упаковкой вырезаются.
+        </p>
+        {logError && <p className="form-error">{logError}</p>}
+        <div className="settings-actions">
+          <button
+            className="btn btn-primary"
+            type="button"
+            onClick={() => void downloadLogs()}
+            disabled={logBusy}
+          >
+            {logBusy ? "Собираем…" : "Скачать логи"}
+          </button>
+        </div>
+      </div>
     </section>
   );
 }

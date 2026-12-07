@@ -84,6 +84,22 @@ docker compose -f docker-compose.yml -f compose.install.yml \
   < backups/cinepick-20261207-213308.dump
 ```
 
+## Логи для поддержки
+
+**Настройки → Диагностика → «Скачать логи»** собирает ZIP:
+
+- `cinepick/api.log`, `cinepick/worker.log` — файлы из `data/logs`
+  (ротация 5 МБ × 3);
+- `prowlarr/`, `radarr/`, `sonarr/` — журналы через API;
+- `jellyfin/` — системные логи;
+- `qbittorrent/` — журнал WebUI;
+- `meta.json` — версия и список настроенных сервисов.
+
+Перед упаковкой вырезаются известные секреты (API-ключи, пароли, токены,
+cookie, `Authorization`/`Bearer`, `enc:v1:`), поэтому архив можно
+прикладывать к обращениям. Если файлов CinePick ещё нет, архив всё равно
+соберётся.
+
 ## Вебхуки Radarr/Sonarr
 
 CinePick сам создаёт подключения Radarr и Sonarr к своему эндпоинту
