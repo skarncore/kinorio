@@ -6,8 +6,13 @@ to a locally generated SVG placeholder served by the backend.
 
 from __future__ import annotations
 
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta
 from typing import Any
+from zoneinfo import ZoneInfo
+
+# Программа и «сейчас» считаются по Москве: полночь в UTC и в MSK не
+# совпадает, иначе mock-EPG отстаёт на день с 21:00 UTC.
+MSK = ZoneInfo("Europe/Moscow")
 
 CURRENT_YEAR = 2026
 
@@ -621,7 +626,7 @@ ALL_TITLES = MOVIES + SERIES
 
 
 def _today() -> date:
-    return date.today()
+    return datetime.now(MSK).date()
 
 
 def is_released(movie: dict[str, Any]) -> bool:
