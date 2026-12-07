@@ -190,8 +190,8 @@ The public repository is a snapshot. Issue/PR rules and security:
 
 | App | Source | Current |
 |---|---|---|
-| Server/Web | `VERSION` | `1.15.1` |
-| Android TV | `android/cinepick-tv/version` | `1.0.104` |
+| Server/Web | `VERSION` | `1.17.1` |
+| Android TV | `android/cinepick-tv/version` | `1.0.105` |
 
 ## Third-party services
 
