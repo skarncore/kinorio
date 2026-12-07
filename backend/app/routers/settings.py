@@ -4,7 +4,7 @@ import re
 from datetime import datetime, timezone
 from typing import Any
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel
 from sqlalchemy.orm import Session
 
@@ -477,6 +477,23 @@ def indexer_schema_test(schema_id: int, payload: IndexerTestIn) -> dict[str, Any
         if isinstance(exc, UpstreamError):
             return {"ok": False, "message": exc.message}
         raise _admin_error(exc) from exc
+
+
+class WebhookAutoIn(BaseModel):
+    base_url: str | None = None
+
+
+@router.post("/webhooks/auto")
+def webhooks_auto(payload: WebhookAutoIn, request: Request) -> dict[str, Any]:
+    """Создать или обновить подключения Radarr/Sonarr к CinePick."""
+    from ..services import webhook_setup
+
+    base = (payload.base_url or "").strip().rstrip("/")
+    if not base:
+        proto = request.headers.get("x-forwarded-proto") or request.url.scheme
+        host = request.headers.get("x-forwarded-host") or request.headers.get("host") or ""
+        base = f"{proto}://{host}" if host else ""
+    return {"results": webhook_setup.ensure(base)}
 
 
 @router.get("/indexers/diagnostics")

@@ -45,6 +45,8 @@ by TMDb.
   Connect, without typing the Jellyfin password on every device.
 - **Sectioned settings.** Services, indexers, downloads, IPTV, network
   access, Android TV, library and diagnostics instead of one long form.
+- **Automatic Radarr/Sonarr webhooks.** Import and failure events arrive
+  immediately; the wizard and a button in settings create them for you.
 - **Indexer diagnostics.** Why a release was not found, downloaded or
   imported, with concrete settings to check.
 - **Automatic backups.** A daily PostgreSQL dump with 14-day rotation, in its
@@ -190,7 +192,7 @@ The public repository is a snapshot. Issue/PR rules and security:
 
 | App | Source | Current |
 |---|---|---|
-| Server/Web | `VERSION` | `1.17.1` |
+| Server/Web | `VERSION` | `1.18.1` |
 | Android TV | `android/cinepick-tv/version` | `1.0.105` |
 
 ## Third-party services

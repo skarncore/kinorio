@@ -192,9 +192,13 @@ class HttpClient:
                 continue
 
             if 500 <= status < 600:
+                # Тело 5xx помогает отличить «хост недоступен» от
+                # внутренней ошибки сервиса (например, при проверке URL
+                # вебхука Radarr возвращает 500 с текстом unreachable).
+                detail = response.text[:200].strip()
                 last_error = UpstreamError(
                     service,
-                    f"upstream {status}",
+                    f"upstream {status}" + (f": {detail}" if detail else ""),
                     status=status,
                     retry_after=parse_retry_after(response.headers.get("Retry-After")),
                 )
