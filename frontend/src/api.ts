@@ -685,6 +685,19 @@ export const api = {
       method: "DELETE",
     }),
 
+  autoWebhooks: (baseUrl?: string) =>
+    request<{
+      results: {
+        service: string;
+        ok: boolean;
+        action?: string;
+        message?: string;
+      }[];
+    }>("/api/settings/webhooks/auto", {
+      method: "POST",
+      body: JSON.stringify({ base_url: baseUrl || null }),
+    }),
+
   serviceWebPassword: (serviceId: string) =>
     request<{ password: string }>(
       `/api/settings/services/${serviceId}/web-password`,

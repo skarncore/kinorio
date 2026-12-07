@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import logging
 import secrets
 from typing import Any
 
@@ -25,6 +26,8 @@ from ..services import jellyfin_setup
 from ..services.jellyfin import jellyfin
 
 router = APIRouter(prefix="/api/setup", tags=["setup"])
+
+log = logging.getLogger(__name__)
 
 COMPLETE_KEY = "setup_completed"
 STARTED_KEY = "setup_started"
@@ -458,6 +461,15 @@ def setup_progress(
     return _state(db)
 
 
+def _public_base(request: Request, value: str | None = None) -> str:
+    base = (value or "").strip().rstrip("/")
+    if base:
+        return base
+    proto = request.headers.get("x-forwarded-proto") or request.url.scheme
+    host = request.headers.get("x-forwarded-host") or request.headers.get("host") or ""
+    return f"{proto}://{host}" if host else ""
+
+
 @router.post("/complete", response_model=SetupState)
 def complete_setup(request: Request, db: Session = Depends(get_db)) -> SetupState:
     _require_access(request)
@@ -471,6 +483,14 @@ def complete_setup(request: Request, db: Session = Depends(get_db)) -> SetupStat
     _set_flag(db, COMPLETE_KEY, True)
     _set_flag(db, STARTED_KEY, False)
     _set_value(db, LAST_STEP_KEY, None)
+    # Вебхуки необязательны, но с ними статусы приходят сразу. Ошибки
+    # подключения не должны мешать завершению мастера.
+    try:
+        from ..services import webhook_setup
+
+        webhook_setup.ensure(_public_base(request))
+    except Exception:
+        log.warning("webhook setup after wizard failed", exc_info=True)
     return _state(db)
 
 

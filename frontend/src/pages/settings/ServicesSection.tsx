@@ -26,6 +26,34 @@ export default function ServicesSection({
 }: Props) {
   const [revealed, setRevealed] = useState<Record<string, string>>({});
   const [revealError, setRevealError] = useState<string | null>(null);
+  const [hooksBusy, setHooksBusy] = useState(false);
+  const [hooksMessage, setHooksMessage] = useState<string | null>(null);
+
+  const connectWebhooks = async () => {
+    setHooksBusy(true);
+    setHooksMessage(null);
+    try {
+      const { results } = await api.autoWebhooks(window.location.origin);
+      const ok = results.filter((item) => item.ok);
+      const failed = results.filter((item) => !item.ok);
+      const parts: string[] = [];
+      if (ok.length) {
+        parts.push(`Подключено: ${ok.map((item) => item.service).join(", ")}`);
+      }
+      if (failed.length) {
+        parts.push(
+          `Не удалось: ${failed.map((item) => item.service).join(", ")}`,
+        );
+      }
+      setHooksMessage(parts.join(". ") || "Radarr и Sonarr не настроены");
+    } catch (err) {
+      setHooksMessage(
+        err instanceof Error ? err.message : "Не удалось подключить вебхуки",
+      );
+    } finally {
+      setHooksBusy(false);
+    }
+  };
 
   const reveal = async (service: ServiceSettings) => {
     setRevealError(null);
@@ -42,6 +70,21 @@ export default function ServicesSection({
   return (
     <section className="title-section">
       <h2>Сервисы</h2>
+      <div className="settings-actions">
+        <button
+          className="btn btn-ghost"
+          type="button"
+          onClick={() => void connectWebhooks()}
+          disabled={hooksBusy}
+        >
+          {hooksBusy ? "Подключаем…" : "Подключить вебхуки"}
+        </button>
+      </div>
+      <p className="hint">
+        Создаёт подключения Radarr и Sonarr к CinePick, чтобы импорт и сбои
+        были видны сразу. Необязательно: без них статусы обновляются опросом.
+      </p>
+      {hooksMessage && <p className="hint">{hooksMessage}</p>}
       <div className="settings-list">
         {services.map((service) => {
           const draft = drafts[service.id] || {
