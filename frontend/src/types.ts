@@ -59,6 +59,7 @@ export interface Card {
   jellyfin_item_id: string | null;
   score: number | null;
   rating: number | null;
+  watched?: boolean;
   genre_names?: string[];
   audio_verified?: boolean | null;
   source_found?: boolean;
@@ -756,6 +757,32 @@ export interface ServiceChecks {
   sonarr_episode?: ServiceCheck;
 }
 
+export interface ConnectivityHost {
+  id: string;
+  name: string;
+  host: string;
+  url: string;
+  role: "baseline" | "required";
+  ips: string[];
+  ok: boolean;
+  status: number | null;
+  latency_ms: number;
+  message: string | null;
+}
+
+export interface ConnectivityResult {
+  checked_at: string;
+  hosts: ConnectivityHost[];
+}
+
+export interface SetupCheckResult {
+  ok: boolean;
+  message: string;
+  kind: string;
+  status: number | null;
+  hint: string | null;
+}
+
 export interface IndexerSchemaSummary {
   id: number;
   name: string;
@@ -907,4 +934,45 @@ export interface IndexerDiagnosticEvent {
   last_seen_at: string;
   resolved: boolean;
   recommendation: DiagnosticRecommendation;
+}
+
+
+export interface WatchHistoryItem {
+  tmdb_id: number;
+  media_type: string;
+  season: number;
+  title: string;
+  year: number | null;
+  poster_url: string | null;
+  poster_url_small: string | null;
+  watched: boolean;
+  progress: number;
+  watched_at: string | null;
+  last_played_at: string | null;
+  last_activity_at: string | null;
+  updated_at: string;
+  play_count: number;
+  rating: number | null;
+  episodes_total: number | null;
+  episodes_watched: number | null;
+  last_position_seconds: number | null;
+  duration_seconds: number | null;
+}
+
+export interface WatchHistoryPage {
+  items: WatchHistoryItem[];
+  total: number;
+  offset: number;
+  limit: number;
+  has_more: boolean;
+}
+
+export interface RatingPrompt {
+  tmdb_id: number;
+  media_type: string;
+  season: number;
+  title: string;
+  year: number | null;
+  poster_url: string | null;
+  watched_at: string | null;
 }

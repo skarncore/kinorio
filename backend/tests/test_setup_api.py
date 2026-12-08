@@ -307,3 +307,49 @@ def test_setup_jellyfin_provision(client, monkeypatch):
     data = response.json()
     assert data["selected"] == "user-1"
     assert "jellyfin-auto-key" not in str(data)
+
+
+def test_setup_check_reports_auth_kind(client, monkeypatch):
+    settings = _fresh(monkeypatch)
+    monkeypatch.setattr(settings, "mock_mode", "false")
+    monkeypatch.setattr(settings, "tmdb_api_key", "0123456789abcdef0123456789abcdef")
+
+    from app.http import UpstreamError
+    from app.services.tmdb import TMDbClient
+
+    def boom(self, *args, **kwargs):
+        raise UpstreamError("tmdb", "HTTP 401: invalid api key", status=401)
+
+    monkeypatch.setattr(TMDbClient, "_get", boom)
+
+    result = client.post("/api/setup/check/tmdb", headers=HEADERS)
+
+    assert result.status_code == 200
+    data = result.json()
+    assert data["ok"] is False
+    assert data["kind"] == "auth"
+    assert data["status"] == 401
+    assert data["hint"]
+
+
+def test_setup_logs_require_token(client, monkeypatch):
+    _fresh(monkeypatch)
+
+    assert client.get("/api/setup/logs").status_code == 403
+
+
+def test_setup_logs_returns_zip(client, monkeypatch):
+    _fresh(monkeypatch)
+
+    from app.services import log_bundle
+
+    monkeypatch.setattr(
+        log_bundle, "build", lambda: (b"PK\x03\x04demo", "cinepick-logs.zip")
+    )
+
+    result = client.get("/api/setup/logs", headers=HEADERS)
+
+    assert result.status_code == 200
+    assert result.headers["content-type"] == "application/zip"
+    assert "cinepick-logs.zip" in result.headers["content-disposition"]
+    assert result.content.startswith(b"PK")

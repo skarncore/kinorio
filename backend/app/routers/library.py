@@ -6,7 +6,7 @@ from sqlalchemy.orm import Session
 
 from ..config import get_settings
 from ..db import get_db
-from ..models import Title
+from ..models import Title, WatchProgress
 from ..feature_flags import require_flag
 from ..http import UpstreamError, get_http
 from ..schemas import Card, LibraryPage
@@ -82,6 +82,7 @@ def _card(
     info: dict,
     db: Session | None = None,
     titles: dict[tuple[int, str], Title] | None = None,
+    watched: bool = False,
 ) -> Card:
     item_id = info.get("item_id")
     media_type = "tv" if info.get("type") == "Series" else "movie"
@@ -127,6 +128,7 @@ def _card(
         reason="в медиатеке",
         genre_names=_tmdb_genres(tmdb_title) or (info.get("genres") or []),
         warning="просмотрено" if info.get("played") else None,
+        watched=watched or bool(info.get("played")),
         jellyfin_url=jellyfin().deep_link(item_id) if item_id else None,
         jellyfin_item_id=item_id,
     )
@@ -153,6 +155,36 @@ def library_artwork_file(media_type: str, tmdb_id: int) -> Response:
         media_type="image/jpeg",
         headers={"Cache-Control": "public, max-age=604800, immutable"},
     )
+
+
+def _watched_map(db: Session) -> set[tuple[int, str]]:
+    """Что уже смотрели — по WatchProgress, а не по UserData админа Jellyfin."""
+    rows = db.scalars(select(WatchProgress)).all()
+    watched: set[tuple[int, str]] = set()
+    series: dict[int, set[int]] = {}
+    for row in rows:
+        if row.media_type == "movie":
+            ratio = (
+                row.position_seconds / row.duration_seconds
+                if row.duration_seconds
+                else 0.0
+            )
+            if (row.play_count or 0) > 0 or ratio >= 0.90:
+                watched.add((int(row.tmdb_id), "movie"))
+        elif row.season > 0 and (row.play_count or 0) > 0:
+            series.setdefault(int(row.tmdb_id), set()).add(int(row.season))
+    if series:
+        from ..services.tmdb import tmdb
+
+        for tmdb_id, seasons in series.items():
+            try:
+                details = tmdb().details(tmdb_id, "tv")
+                total = int(details.get("number_of_seasons") or 0)
+            except Exception:
+                total = 0
+            if total and len(seasons) >= total:
+                watched.add((tmdb_id, "tv"))
+    return watched
 
 
 @router.get("/items", response_model=LibraryPage)
@@ -215,6 +247,8 @@ def library_items(
             if query in (row[1].get("name") or "").casefold()
             or query in (row[1].get("original_title") or "").casefold()
         ]
+    watched_map = _watched_map(db)
+
     if sort == "year":
         rows.sort(key=lambda row: (row[1].get("name") or "").casefold())
         rows.sort(key=lambda row: info_year(row[1]) or 0, reverse=True)
@@ -223,13 +257,26 @@ def library_items(
     else:
         rows.sort(key=lambda row: (row[1].get("name") or "").casefold())
         rows.sort(key=lambda row: row[3], reverse=True)
+        # по умолчанию просмотренное уходит вниз; порядок внутри групп
+        # остаётся «сначала новые»
+        rows.sort(
+            key=lambda row: (row[0], row[2]) in watched_map
+            or bool(row[1].get("played"))
+        )
 
     response.headers.update(CACHE_HEADERS)
     total = len(rows)
     start_index = (page - 1) * limit
     page_rows = rows[start_index : start_index + limit]
     items = [
-        _card(tmdb_id, info, db, titles=titles)
+        _card(
+            tmdb_id,
+            info,
+            db,
+            titles=titles,
+            watched=(tmdb_id, "tv" if info.get("type") == "Series" else "movie")
+            in watched_map,
+        )
         for tmdb_id, info, _media, _added in page_rows
     ]
     return LibraryPage(

@@ -152,10 +152,44 @@ export const api = {
     }),
 
   setupCheck: (serviceId: string) =>
-    request<{ ok: boolean; message: string }>(`/api/setup/check/${serviceId}`, {
-      method: "POST",
+    request<import("./types").SetupCheckResult>(
+      `/api/setup/check/${serviceId}`,
+      {
+        method: "POST",
+        headers: setupHeaders(),
+      },
+    ),
+
+  setupConnectivity: (force = false) =>
+    request<import("./types").ConnectivityResult>(
+      `/api/setup/connectivity${force ? "?force=true" : ""}`,
+      { headers: setupHeaders() },
+    ),
+
+  systemConnectivity: (force = false) =>
+    request<import("./types").ConnectivityResult>(
+      `/api/system/connectivity${force ? "?force=true" : ""}`,
+    ),
+
+  setupLogs: async (): Promise<Blob> => {
+    const response = await fetch("/api/setup/logs", {
       headers: setupHeaders(),
-    }),
+    });
+    if (!response.ok) {
+      let detail = `HTTP ${response.status}`;
+      try {
+        const body = await response.json();
+        detail = body.detail || detail;
+      } catch {
+        /* ignore */
+      }
+      throw new ApiError(
+        typeof detail === "string" ? detail : JSON.stringify(detail),
+        response.status,
+      );
+    }
+    return response.blob();
+  },
 
   setupQbittorrentState: () =>
     request<import("./types").QbittorrentSetupState>("/api/setup/qbittorrent", {
@@ -300,7 +334,50 @@ export const api = {
   requestByTitle: (titleId: string) =>
     request<RequestOut[]>(`/api/requests?title_id=${encodeURIComponent(titleId)}`),
 
-  history: () => request<HistoryItem[]>("/api/history"),
+  history: (offset = 0, limit = 30) =>
+    request<import("./types").WatchHistoryPage>(
+      `/api/history?offset=${offset}&limit=${limit}`,
+    ),
+
+  saveRating: (
+    tmdbId: number,
+    mediaType: "movie" | "tv",
+    season: number,
+    value: number | null,
+  ) =>
+    request<{ ok: boolean }>("/api/watch/rating", {
+      method: "PUT",
+      body: JSON.stringify({
+        tmdb_id: tmdbId,
+        media_type: mediaType,
+        season,
+        value,
+      }),
+    }),
+
+  watchPrompts: (tmdbId: number, mediaType: "movie" | "tv") =>
+    request<import("./types").RatingPrompt[]>(
+      `/api/watch/prompts?tmdb_id=${tmdbId}&media_type=${mediaType}`,
+    ),
+
+  dismissWatchPrompt: (
+    tmdbId: number,
+    mediaType: "movie" | "tv",
+    season: number,
+    forever: boolean,
+  ) =>
+    request<{ ok: boolean }>("/api/watch/prompts/dismiss", {
+      method: "POST",
+      body: JSON.stringify({
+        tmdb_id: tmdbId,
+        media_type: mediaType,
+        season,
+        forever,
+      }),
+    }),
+
+  forYou: (limit = 20) =>
+    request<import("./types").Card[]>(`/api/watch/for-you?limit=${limit}`),
 
   library: (
     page = 1,

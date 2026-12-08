@@ -1,4 +1,6 @@
+import { useEffect, useState } from "react";
 import { Link, useNavigate } from "react-router-dom";
+import { api } from "../api";
 import MiniTitleCard from "../components/MiniTitleCard";
 import { trendBadge } from "../trendBadge";
 import type { Card } from "../types";
@@ -59,6 +61,14 @@ function TrendRow({ cards, onOpen }: { cards: Card[]; onOpen: (card: Card) => vo
 export default function HomePage() {
   const navigate = useNavigate();
   const { movies, series, recent, failed, retry } = useHomeData();
+  const [forYou, setForYou] = useState<Card[]>([]);
+
+  useEffect(() => {
+    api
+      .forYou()
+      .then(setForYou)
+      .catch(() => setForYou([]));
+  }, []);
 
   return (
     <div className="home">
@@ -78,6 +88,23 @@ export default function HomePage() {
           <p className="muted">Что посмотреть сегодня — популярные фильмы и сериалы.</p>
         </div>
       </div>
+
+      {forYou.length > 0 && (
+        <section className="home-section">
+          <div className="trending-head">
+            <h2>Для вас</h2>
+            <span className="muted">по вашим оценкам</span>
+          </div>
+          <TrendRow
+            cards={forYou}
+            onOpen={(card) =>
+              navigate(
+                `/title/${card.tmdb_id}?type=${card.media_type === "tv" ? "tv" : "movie"}`,
+              )
+            }
+          />
+        </section>
+      )}
 
       {movies.length > 0 && (
         <section className="home-section">

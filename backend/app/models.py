@@ -136,7 +136,14 @@ class WatchProgress(Base):
     episode: Mapped[int] = mapped_column(Integer, default=0)
     position_seconds: Mapped[int] = mapped_column(Integer, default=0)
     duration_seconds: Mapped[int] = mapped_column(Integer, default=0)
+    play_count: Mapped[int] = mapped_column(Integer, default=0)
+    # Снимок метаданных: история должна читаться, даже если тайтл удалён
+    # из медиатеки и TMDb-кэш очищен.
+    title: Mapped[str] = mapped_column(String(300), default="")
+    year: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    poster_path: Mapped[str | None] = mapped_column(String(255), nullable=True)
     watched: Mapped[bool] = mapped_column(Boolean, default=False)
+    last_played_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
     updated_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
     watched_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
 
@@ -261,14 +268,59 @@ class Event(Base):
 
 
 class Rating(Base):
-    """P1 — table exists, endpoint behind FEATURE_RATINGS."""
+    """Оценка 0–10: фильм или сезон сериала.
+
+    Ключ — tmdb_id + media_type + season, а не локальный title_id: оценка
+    должна переживать удаление тайтла и работать для сезонов.
+    """
 
     __tablename__ = "ratings"
+    __table_args__ = (
+        UniqueConstraint(
+            "user_id",
+            "tmdb_id",
+            "media_type",
+            "season",
+            name="uq_rating_subject",
+        ),
+    )
 
     id: Mapped[str] = mapped_column(String(32), primary_key=True, default=uuid4)
     user_id: Mapped[str] = mapped_column(ForeignKey("users.id"), index=True)
-    title_id: Mapped[str] = mapped_column(ForeignKey("titles.id"), index=True)
+    title_id: Mapped[str | None] = mapped_column(
+        ForeignKey("titles.id"), index=True, nullable=True
+    )
+    tmdb_id: Mapped[int | None] = mapped_column(Integer, index=True, nullable=True)
+    media_type: Mapped[str] = mapped_column(String(10), default="movie")
+    season: Mapped[int] = mapped_column(Integer, default=0)
     value: Mapped[int] = mapped_column(Integer)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime, default=utcnow, onupdate=utcnow
+    )
+
+
+class RatingPrompt(Base):
+    """Состояние попапа оценки после просмотра."""
+
+    __tablename__ = "rating_prompts"
+    __table_args__ = (
+        UniqueConstraint(
+            "user_id",
+            "tmdb_id",
+            "media_type",
+            "season",
+            name="uq_rating_prompt",
+        ),
+    )
+
+    id: Mapped[str] = mapped_column(String(32), primary_key=True, default=uuid4)
+    user_id: Mapped[str] = mapped_column(ForeignKey("users.id"), index=True)
+    tmdb_id: Mapped[int] = mapped_column(Integer, index=True)
+    media_type: Mapped[str] = mapped_column(String(10), default="movie")
+    season: Mapped[int] = mapped_column(Integer, default=0)
+    dismissed_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    snoozed_until: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
 
 
