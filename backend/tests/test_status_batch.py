@@ -26,7 +26,14 @@ def test_radarr_statuses_in_one_pass(monkeypatch):
     fake = FakeHttp(
         [
             [
-                {"tmdbId": 1, "hasFile": True},
+                {
+                    "tmdbId": 1,
+                    "hasFile": True,
+                    "movieFile": {
+                        "id": 11,
+                        "quality": {"quality": {"name": "Bluray-1080p"}},
+                    },
+                },
                 {"tmdbId": 2, "hasFile": False},
                 {"tmdbId": 3, "hasFile": False},
             ],
@@ -40,6 +47,70 @@ def test_radarr_statuses_in_one_pass(monkeypatch):
 
     assert statuses == {1: "available", 2: "searching", 3: "downloading"}
     assert len(fake.calls) == 2  # /movie и /queue, а не по запросу на заявку
+
+
+def test_radarr_snapshot_keeps_file_quality(monkeypatch):
+    settings = Settings(
+        mock_mode="false", radarr_url="http://radarr:7878", radarr_api_key="k"
+    )
+    fake = FakeHttp(
+        [
+            [
+                {
+                    "tmdbId": 1,
+                    "hasFile": True,
+                    "qualityProfileId": 8,
+                    "movieFile": {
+                        "id": 11,
+                        "quality": {"quality": {"name": "Bluray-1080p"}},
+                    },
+                }
+            ],
+            {"records": []},
+        ]
+    )
+    monkeypatch.setattr(radarr_module, "get_settings", lambda: settings)
+    monkeypatch.setattr(radarr_module, "get_http", lambda: fake)
+
+    snapshot = RadarrClient().snapshot()
+
+    assert snapshot[1]["status"] == "available"
+    assert snapshot[1]["quality"] == "Bluray-1080p"
+
+
+def test_radarr_status_marks_upgrading_when_file_below_request(monkeypatch):
+    settings = Settings(
+        mock_mode="false", radarr_url="http://radarr:7878", radarr_api_key="k"
+    )
+    fake = FakeHttp(
+        [
+            [
+                {
+                    "tmdbId": 1,
+                    "hasFile": True,
+                    "movieFile": {
+                        "id": 11,
+                        "quality": {"quality": {"name": "Bluray-1080p"}},
+                    },
+                }
+            ],
+            [
+                {
+                    "tmdbId": 1,
+                    "hasFile": True,
+                    "movieFile": {
+                        "id": 11,
+                        "quality": {"quality": {"name": "Bluray-1080p"}},
+                    },
+                }
+            ],
+        ]
+    )
+    monkeypatch.setattr(radarr_module, "get_settings", lambda: settings)
+    monkeypatch.setattr(radarr_module, "get_http", lambda: fake)
+
+    assert RadarrClient().status(1, quality="4k") == "upgrading"
+    assert RadarrClient().status(1, quality="1080p") == "available"
 
 
 def test_sonarr_statuses_in_one_pass(monkeypatch):

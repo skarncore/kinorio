@@ -29,9 +29,15 @@ def _invalidate_card(tmdb_id: int, media_type: str) -> None:
 
     title_feed.invalidate(tmdb_id, media_type)
 
-OPEN_STATES = ("requested", "searching", "downloading", "available")
-ACTIVE_STATES = ("requested", "searching", "downloading")
-PROGRESS = {"requested": 0.15, "searching": 0.35, "downloading": 0.6, "available": 1.0}
+OPEN_STATES = ("requested", "searching", "downloading", "upgrading", "available")
+ACTIVE_STATES = ("requested", "searching", "downloading", "upgrading")
+PROGRESS = {
+    "requested": 0.15,
+    "searching": 0.35,
+    "downloading": 0.6,
+    "upgrading": 0.9,
+    "available": 1.0,
+}
 
 
 def _target_for(title: Title, requested: str) -> str:
@@ -457,7 +463,7 @@ def _remote_status(request: MediaRequest, title: Title) -> str:
     if request.target == "jellyseerr" and request.external_id:
         return jellyseerr().status(request.external_id)
     if request.target == "radarr":
-        return radarr().status(title.tmdb_id)
+        return radarr().status(title.tmdb_id, quality=request.quality)
     if request.target == "sonarr":
         try:
             series_id = int(str(request.external_id))
@@ -790,6 +796,7 @@ def to_out(db: Session, request: MediaRequest) -> RequestOut:
         target=request.target,
         external_id=request.external_id,
         status=request.status,
+        quality=request.quality,
         progress=PROGRESS.get(request.status, 0.0),
         download=download_for(request, title),
         waiting_release=waiting,

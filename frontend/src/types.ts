@@ -722,6 +722,7 @@ export interface RequestOut {
   target: string;
   external_id: string | null;
   status: string;
+  quality?: string | null;
   progress: number;
   download?: DownloadItem | null;
   waiting_release?: boolean;

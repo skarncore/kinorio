@@ -121,6 +121,26 @@ def quality_resolution(name: str | None) -> int:
     return int(tail) if tail.isdigit() else 0
 
 
+QUALITY_MIN_RESOLUTION: dict[str, int] = {
+    "720p": 720,
+    "1080p": 1080,
+    "4k": 2160,
+}
+
+
+def meets_quality(requested: str | None, file_quality: str | None) -> bool:
+    """Файл не ниже запрошенного качества.
+
+    Неизвестное качество файла не считаем поводом для тревоги: Radarr мог
+    не распознать имя, а заявку нельзя навсегда оставить «в поиске».
+    """
+    need = QUALITY_MIN_RESOLUTION.get(str(requested or "").lower())
+    actual = quality_resolution(file_quality)
+    if not need or not actual:
+        return True
+    return actual >= need
+
+
 def size_contradicts_quality(
     size: int, quality: str | None, runtime_minutes: int = 0
 ) -> bool:

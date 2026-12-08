@@ -232,3 +232,15 @@ def test_relevant_release_ignores_year_inside_title():
     )
     assert is_relevant_release("1917.2019.BDRip", "1917", year=2019)
     assert is_relevant_release("2012 (2009) BDRip", "2012", year=2009)
+
+
+def test_meets_quality_compares_requested_and_file_resolution():
+    from app.quality import meets_quality
+
+    assert meets_quality("4k", "Bluray-1080p") is False
+    assert meets_quality("4k", "Bluray-2160p") is True
+    assert meets_quality("1080p", "Bluray-720p") is False
+    assert meets_quality("1080p", "Bluray-1080p") is True
+    # неизвестное качество файла не блокирует заявку навсегда
+    assert meets_quality("4k", None) is True
+    assert meets_quality(None, "Bluray-480p") is True

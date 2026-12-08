@@ -137,6 +137,7 @@ def start_worker():
         минуту, планировщик пропускал запуски и статусы «залипали».
         """
         from .models import Title
+        from .quality import meets_quality
         from .services.radarr import radarr
         from .services.requests import apply_status, refresh
         from .services.sonarr import sonarr
@@ -147,10 +148,10 @@ def start_worker():
             ).all()
             if not rows:
                 return
-            radarr_map: dict[int, str] = {}
+            radarr_snapshot: dict = {}
             sonarr_map: dict[int, str] = {}
             try:
-                radarr_map = radarr().statuses()
+                radarr_snapshot = radarr().snapshot()
             except Exception:
                 log.warning("radarr statuses failed", exc_info=True)
             try:
@@ -164,7 +165,13 @@ def start_worker():
                     continue
                 new_status: str | None = None
                 if row.target == "radarr":
-                    new_status = radarr_map.get(int(title.tmdb_id))
+                    info = radarr_snapshot.get(int(title.tmdb_id))
+                    if info:
+                        new_status = str(info.get("status") or "")
+                        if new_status == "available" and not meets_quality(
+                            row.quality, info.get("quality")
+                        ):
+                            new_status = "upgrading"
                 elif row.target == "sonarr":
                     try:
                         series_id = int(str(row.external_id))
@@ -270,6 +277,11 @@ def start_worker():
 
     def queue_guard() -> None:
         from .services.queue_guard import run
+
+        run()
+
+    def file_guard() -> None:
+        from .services.file_guard import run
 
         run()
 
@@ -403,6 +415,13 @@ def start_worker():
         "interval",
         minutes=2,
         id="queue_guard",
+        max_instances=1,
+    )
+    scheduler.add_job(
+        file_guard,
+        "interval",
+        minutes=30,
+        id="file_guard",
         max_instances=1,
     )
     scheduler.add_job(

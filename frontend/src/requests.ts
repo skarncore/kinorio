@@ -81,7 +81,7 @@ export function useRequestTracking() {
 
   useEffect(() => {
     const active = Object.values(requests).filter((item) =>
-      ["requested", "searching", "downloading"].includes(item.status),
+      ["requested", "searching", "downloading", "upgrading"].includes(item.status),
     );
     if (!active.length) return;
     const timer = window.setInterval(async () => {
@@ -126,6 +126,15 @@ export function applyRequest(card: Card, request?: RequestOut): Card {
   if (request.status === "cancelled") {
     // заявку отменили — карточка возвращается к своему состоянию
     return card;
+  }
+  if (request.status === "upgrading") {
+    // файл есть, но ниже запрошенного: в медиатеку ещё не «готово»
+    return {
+      ...card,
+      status: "library_low_quality",
+      action: "watch_status",
+      request_state: "upgrading",
+    };
   }
   if (request.status === "downloading") {
     return {
