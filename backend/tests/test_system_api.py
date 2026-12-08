@@ -209,6 +209,53 @@ def test_network_access_closed_without_password(client, monkeypatch):
     assert client.get("/torznab/tv-main/api?apikey=cinepick&t=caps").status_code == 200
 
 
+def test_auth_probe_makes_browser_ask_for_password(client, monkeypatch):
+    """nginx auth_request: документ отдаём, только если браузер вошёл.
+
+    Без этого интерфейс жил с заголовком из JS, а `<img>` его не получал и
+    постеры отвечали 401.
+    """
+    import base64
+
+    from app.config import get_settings
+
+    settings = get_settings()
+    monkeypatch.setattr(settings, "web_auth_user", "cinepick")
+    monkeypatch.setattr(settings, "web_auth_password", "secret")
+    monkeypatch.setattr(settings, "web_allow_anonymous", False)
+
+    anonymous = client.get("/api/auth/basic")
+    assert anonymous.status_code == 401
+    assert anonymous.headers["www-authenticate"].startswith("Basic")
+
+    wrong = client.get(
+        "/api/auth/basic",
+        headers={
+            "Authorization": "Basic "
+            + base64.b64encode(b"cinepick:wrong").decode()
+        },
+    )
+    assert wrong.status_code == 401
+
+    token = base64.b64encode(b"cinepick:secret").decode()
+    allowed = client.get("/api/auth/basic", headers={"Authorization": f"Basic {token}"})
+    assert allowed.status_code == 204
+    # подзапрос nginx не должен попадать в API и отдавать тело
+    assert allowed.content == b""
+
+
+def test_auth_probe_allows_wizard_before_password(client, monkeypatch):
+    """Пока пароль не задан, страница мастера открыта, а API — нет."""
+    from app.config import get_settings
+
+    settings = get_settings()
+    monkeypatch.setattr(settings, "web_auth_password", "")
+    monkeypatch.setattr(settings, "web_allow_anonymous", False)
+
+    assert client.get("/api/auth/basic").status_code == 204
+    assert client.get("/api/settings/downloads").status_code == 401
+
+
 def test_anonymous_flag_allows_network_access(client, monkeypatch):
     from app.config import get_settings
 

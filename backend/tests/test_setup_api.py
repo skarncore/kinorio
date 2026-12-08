@@ -353,3 +353,56 @@ def test_setup_logs_returns_zip(client, monkeypatch):
     assert result.headers["content-type"] == "application/zip"
     assert "cinepick-logs.zip" in result.headers["content-disposition"]
     assert result.content.startswith(b"PK")
+
+
+def test_setup_web_auth_applies_immediately(client, monkeypatch):
+    """Пароль из мастера должен работать сразу, без перезапуска API."""
+    import base64
+
+    _fresh(monkeypatch)
+
+    saved = client.post(
+        "/api/setup/web-auth",
+        json={"username": "admin", "password": "quiz-password"},
+        headers=HEADERS,
+    )
+    assert saved.status_code == 200
+
+    assert client.get("/api/settings/downloads").status_code == 401
+    token = base64.b64encode(b"admin:quiz-password").decode()
+    allowed = client.get(
+        "/api/settings/downloads",
+        headers={"Authorization": f"Basic {token}"},
+    )
+    assert allowed.status_code == 200
+
+
+def test_setup_web_auth_survives_restart(client, monkeypatch):
+    """После перезапуска API пароль из мастера читается из runtime-настроек."""
+    import base64
+
+    from app.config import get_settings
+    from app.runtime_settings import load_overrides, reset_runtime_overrides
+
+    settings = _fresh(monkeypatch)
+    saved = client.post(
+        "/api/setup/web-auth",
+        json={"username": "admin", "password": "quiz-password"},
+        headers=HEADERS,
+    )
+    assert saved.status_code == 200
+
+    # имитация рестарта: значения из .env и заново наложенные overrides из БД
+    reset_runtime_overrides()
+    monkeypatch.setattr(settings, "web_auth_password", "")
+    load_overrides()
+
+    assert client.get("/api/settings/downloads").status_code == 401
+    token = base64.b64encode(b"admin:quiz-password").decode()
+    assert (
+        client.get(
+            "/api/settings/downloads",
+            headers={"Authorization": f"Basic {token}"},
+        ).status_code
+        == 200
+    )

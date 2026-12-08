@@ -67,10 +67,74 @@ lan_ip() {
     return
   fi
   if command -v ipconfig >/dev/null 2>&1; then
+    default_if=$(route -n get default 2>/dev/null | awk '/interface:/{print $2; exit}')
+    if [ -n "$default_if" ]; then
+      ipconfig getifaddr "$default_if" 2>/dev/null && return
+    fi
     ipconfig getifaddr en0 2>/dev/null || ipconfig getifaddr en1 2>/dev/null
     return
   fi
   echo "127.0.0.1"
+}
+
+# Свободен ли TCP-порт на всех интерфейсах: bind(0.0.0.0) — та же проверка,
+# с которой Docker потом пытается опубликовать порт.
+port_free() {
+  if command -v python3 >/dev/null 2>&1; then
+    python3 - "$1" <<'PY'
+import socket
+import sys
+
+sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+try:
+    sock.bind(("0.0.0.0", int(sys.argv[1])))
+except OSError:
+    sys.exit(1)
+finally:
+    sock.close()
+PY
+    return
+  fi
+  if command -v nc >/dev/null 2>&1; then
+    ! nc -z 127.0.0.1 "$1" >/dev/null 2>&1
+    return
+  fi
+  return 0
+}
+
+used_port() {
+  case " ${USED_PORTS:-} " in
+    *" $1 "*) return 0 ;;
+    *) return 1 ;;
+  esac
+}
+
+# Выбирает свободный порт. Явно заданный (WEB_PORT=...) не подменяет:
+# если он занят — установка останавливается с понятной подсказкой.
+choose_port() {
+  name=$1
+  env_name=$2
+  port=$3
+  explicit=$4
+  start=$port
+  while used_port "$port" || ! port_free "$port"; do
+    if [ "$explicit" = "1" ]; then
+      echo "Порт $port для $name занят. Освободите его или задайте другой:" >&2
+      echo "  $env_name=<свободный порт> ./install.sh" >&2
+      exit 1
+    fi
+    port=$((port + 1))
+    if [ "$port" -gt $((start + 100)) ]; then
+      echo "Не удалось найти свободный порт для $name (проверяли $start…$port)." >&2
+      echo "Задайте его вручную: $env_name=<порт> ./install.sh" >&2
+      exit 1
+    fi
+  done
+  if [ "$port" != "$start" ]; then
+    echo "Порт $start для $name занят — использую $port." >&2
+  fi
+  USED_PORTS="${USED_PORTS:-} $port"
+  CHOSEN_PORT=$port
 }
 
 set_env() {
@@ -87,6 +151,13 @@ PGID=${PGID:-$(id -g)}
 TZ=${TZ:-Europe/Moscow}
 LAN_IP=${LAN_IP:-$(lan_ip)}
 LAN_IP=${LAN_IP:-127.0.0.1}
+WEB_PORT_SET=0; [ -n "${WEB_PORT:-}" ] && WEB_PORT_SET=1
+PROWLARR_PORT_SET=0; [ -n "${PROWLARR_PORT:-}" ] && PROWLARR_PORT_SET=1
+RADARR_PORT_SET=0; [ -n "${RADARR_PORT:-}" ] && RADARR_PORT_SET=1
+SONARR_PORT_SET=0; [ -n "${SONARR_PORT:-}" ] && SONARR_PORT_SET=1
+QBITTORRENT_PORT_SET=0; [ -n "${QBITTORRENT_PORT:-}" ] && QBITTORRENT_PORT_SET=1
+JELLYFIN_PORT_SET=0; [ -n "${JELLYFIN_PORT:-}" ] && JELLYFIN_PORT_SET=1
+JELLYSEERR_PORT_SET=0; [ -n "${JELLYSEERR_PORT:-}" ] && JELLYSEERR_PORT_SET=1
 WEB_PORT=${WEB_PORT:-8080}
 PROWLARR_PORT=${PROWLARR_PORT:-9696}
 RADARR_PORT=${RADARR_PORT:-7878}
@@ -117,6 +188,26 @@ wait_health() {
     sleep 2
   done
   echo "CinePick не поднялся за 2 минуты — проверьте: docker compose logs api" >&2
+  return 1
+}
+
+# Проверяем именно тот адрес и порт, который печатаем пользователю: api может
+# быть healthy, а web не опубликоваться из-за занятого порта.
+wait_web() {
+  if ! command -v curl >/dev/null 2>&1; then
+    return 0
+  fi
+  i=0
+  while [ "$i" -lt 30 ]; do
+    if curl -fsS --max-time 5 "http://127.0.0.1:${WEB_PORT}/api/health" >/dev/null 2>&1; then
+      echo "Веб-интерфейс отвечает на порту ${WEB_PORT}."
+      return 0
+    fi
+    i=$((i + 1))
+    sleep 2
+  done
+  echo "Веб-интерфейс не открылся на http://127.0.0.1:${WEB_PORT}." >&2
+  echo "Проверьте: $COMPOSE $COMPOSE_ARGS ps web && $COMPOSE $COMPOSE_ARGS logs web" >&2
   return 1
 }
 
@@ -170,12 +261,31 @@ if [ "$MODE" = "update" ]; then
     exit 1
   fi
   echo "Пересобираю и перезапускаю CinePick…"
+  # порт веб-интерфейса берём из .env: при установке он мог быть подобран.
+  # Явно заданный в окружении WEB_PORT важнее — так же считает docker compose.
+  if [ -z "${WEB_PORT:-}" ]; then
+    WEB_PORT=$(sed -n 's/^WEB_PORT=//p' .env | tail -n1)
+  fi
+  WEB_PORT=${WEB_PORT:-8080}
   # shellcheck disable=SC2086
   $COMPOSE $COMPOSE_ARGS --profile companions --profile extras --profile worker up -d --build
   wait_health
+  wait_web || true
   echo "Обновление завершено."
   exit 0
 fi
+
+# Свежая установка: подбираем свободные порты, чтобы не столкнуться с уже
+# запущенными сервисами (частый случай — занятый 8080). На обновлении этого
+# не делаем: порты уже наши и опубликованы.
+USED_PORTS=""
+choose_port "CinePick" WEB_PORT "$WEB_PORT" "$WEB_PORT_SET"; WEB_PORT=$CHOSEN_PORT
+choose_port "Prowlarr" PROWLARR_PORT "$PROWLARR_PORT" "$PROWLARR_PORT_SET"; PROWLARR_PORT=$CHOSEN_PORT
+choose_port "Radarr" RADARR_PORT "$RADARR_PORT" "$RADARR_PORT_SET"; RADARR_PORT=$CHOSEN_PORT
+choose_port "Sonarr" SONARR_PORT "$SONARR_PORT" "$SONARR_PORT_SET"; SONARR_PORT=$CHOSEN_PORT
+choose_port "qBittorrent" QBITTORRENT_PORT "$QBITTORRENT_PORT" "$QBITTORRENT_PORT_SET"; QBITTORRENT_PORT=$CHOSEN_PORT
+choose_port "Jellyfin" JELLYFIN_PORT "$JELLYFIN_PORT" "$JELLYFIN_PORT_SET"; JELLYFIN_PORT=$CHOSEN_PORT
+choose_port "Jellyseerr" JELLYSEERR_PORT "$JELLYSEERR_PORT" "$JELLYSEERR_PORT_SET"; JELLYSEERR_PORT=$CHOSEN_PORT
 
 cp .env.example .env
 set_env COMPOSE_PROJECT_NAME "${COMPOSE_PROJECT_NAME:-cinepick}"
@@ -269,6 +379,7 @@ done
 # и пароля qBittorrent их нужно пересоздать, иначе мастер увидит старые значения.
 $COMPOSE $COMPOSE_ARGS up -d --force-recreate api worker >/dev/null
 wait_health || true
+wait_web || true
 
 echo
 echo "Готово."

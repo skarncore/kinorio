@@ -170,12 +170,19 @@ def create_app() -> FastAPI:
         Без пароля наружу не пускаем: только loopback и явный флаг
         WEB_ALLOW_ANONYMOUS. Torznab-прокси и APK не трогаем — у них свои
         механизмы, а healthcheck нужен мониторингу.
+
+        `/api/auth/basic` — служебный подзапрос nginx (`auth_request`) перед
+        отдачей HTML-документа. 204 разрешает страницу, 401 заставляет
+        браузер спросить логин и пароль и запомнить их для всего origin.
+        Без этого интерфейс ходит с заголовком из JS, а `<img>` и `<video>`
+        его не получают: постеры и обложки отвечали 401.
         """
         settings = get_settings()
         password = (settings.web_auth_password or "").strip()
         path = request.url.path
         request.state.auth_type = "public"
-        if (
+        probe = path == "/api/auth/basic"
+        if not probe and (
             path.startswith("/torznab")
             or path.startswith("/api/webhooks")
             or path.startswith("/api/app/")
@@ -187,6 +194,8 @@ def create_app() -> FastAPI:
         client = request.client.host if request.client else ""
         if client in ("127.0.0.1", "::1"):
             request.state.auth_type = "local"
+            if probe:
+                return Response(status_code=204)
             return await call_next(request)
 
         user = ""
@@ -199,6 +208,10 @@ def create_app() -> FastAPI:
                 decoded = ""
             user, _, pwd = decoded.partition(":")
 
+        def allow() -> Response | None:
+            """Подзапросу nginx отвечаем кодом, обычный запрос пропускаем дальше."""
+            return Response(status_code=204) if probe else None
+
         if user.startswith("tv-"):
             with SessionLocal() as db:
                 device = (
@@ -209,7 +222,7 @@ def create_app() -> FastAPI:
                 if device is not None and verify_token(pwd, device.password_hash):
                     request.state.auth_type = "device"
                     request.state.device_id = device.id
-                    return await call_next(request)
+                    return allow() or await call_next(request)
             return Response(
                 status_code=401,
                 content="Устройство отозвано или пароль неверен",
@@ -219,7 +232,12 @@ def create_app() -> FastAPI:
         if not password:
             if settings.web_allow_anonymous:
                 request.state.auth_type = "anonymous"
-                return await call_next(request)
+                return allow() or await call_next(request)
+            if probe:
+                # Пароля ещё нет (мастер не пройден): документ должен
+                # открываться, иначе до мастера не добраться. Сам API
+                # остаётся закрытым — fail-closed.
+                return Response(status_code=204)
             # fail-closed: без пароля админ-API доступен только с loopback
             return Response(
                 status_code=401,
@@ -234,7 +252,7 @@ def create_app() -> FastAPI:
             pwd, password
         ):
             request.state.auth_type = "web"
-            return await call_next(request)
+            return allow() or await call_next(request)
         return Response(
             status_code=401,
             content="Требуется авторизация",

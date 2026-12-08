@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
-import { ApiError, api, getSetupToken, setSetupToken } from "../api";
+import { ApiError, api, getSetupToken, setBasicAuth, setSetupToken } from "../api";
 import ConnectivitySection from "../components/ConnectivitySection";
 import type {
   JellyfinUsers,
@@ -446,11 +446,13 @@ export default function SetupPage({ onDone }: Props) {
     setAuthBusy(true);
     setError(null);
     try {
+      const user = authUser.trim() || "cinepick";
       const next = await api.setupWebAuth({
-        username: authUser.trim() || "cinepick",
+        username: user,
         password: authPassword,
       });
       setState(next);
+      if (authPassword) setBasicAuth(user, authPassword);
       setAuthPassword("");
       goNext();
     } catch (err) {
@@ -1087,6 +1089,10 @@ export default function SetupPage({ onDone }: Props) {
                 TMDb не настроен. Вернитесь на шаг TMDb и укажите ключ.
               </p>
             )}
+            <p className="muted">
+              После завершения браузер один раз спросит логин и пароль — введите
+              данные из шага «Доступ по сети».
+            </p>
             {error && <p className="form-error">{error}</p>}
             <div className="settings-actions">
               <button className="btn btn-ghost" type="button" onClick={goBack} disabled={busy}>
