@@ -50,7 +50,17 @@ function Root() {
   }
 
   if (!setupComplete) {
-    return <SetupPage onDone={() => setSetupComplete(true)} />;
+    return (
+      <SetupPage
+        onDone={() => {
+          // Пароль уже задан: перезагрузка заставляет браузер один раз
+          // спросить логин и пароль и запомнить их для всего origin.
+          // Иначе <img> и <video> остаются без заголовка и постеры
+          // отвечают 401.
+          window.location.assign("/");
+        }}
+      />
+    );
   }
 
   return (

@@ -107,7 +107,8 @@ The installer brings up CinePick, Jellyfin, Radarr, Sonarr, Prowlarr and qBittor
 If something goes wrong:
 
 - "Docker not found" — Docker Desktop is not running;
-- port is busy — pick another: `WEB_PORT=8081 ./install.sh`, in PowerShell `$env:WEB_PORT=8081; .\install.ps1`;
+- the default port is busy — the installer picks the next free one and says so; to pin a port, set it explicitly: `WEB_PORT=8081 ./install.sh`, in PowerShell `$env:WEB_PORT=8081; .\install.ps1`. An explicitly set busy port stops the installation with a hint;
+- the browser asks for a login and password — that is HTTP Basic, use the credentials printed by the installer (it asks once more after the wizard). The browser remembers them for this address, so posters and video load too;
 - to run again, just `./install.sh`: it updates the stack and keeps your passwords.
 
 ## Quick start
@@ -195,7 +196,7 @@ The public repository is a snapshot. Issue/PR rules and security:
 
 | App | Source | Current |
 |---|---|---|
-| Server/Web | `VERSION` | `1.23.0` |
+| Server/Web | `VERSION` | `1.24.0` |
 | Android TV | `android/cinepick-tv/version` | `1.0.105` |
 
 ## Third-party services

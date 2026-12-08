@@ -7,14 +7,22 @@ Prowlarr/Radarr/Sonarr/qBittorrent/Jellyfin.
 
 - Docker Engine или Docker Desktop;
 - Docker Compose (`docker compose` или `docker-compose`);
-- свободные порты: `8080` (CinePick), `9696` (Prowlarr), `7878` (Radarr),
+- порты по умолчанию: `8080` (CinePick), `9696` (Prowlarr), `7878` (Radarr),
   `8989` (Sonarr), `8081` (qBittorrent), `8096` (Jellyfin). Jellyseerr в
   стандартную установку не входит; при необходимости запускается отдельным
   профилем `jellyseerr`.
 
-Порты можно изменить переменными `WEB_PORT`, `PROWLARR_PORT`,
-`RADARR_PORT`, `SONARR_PORT`, `QBITTORRENT_PORT`, `JELLYFIN_PORT`,
-`JELLYSEERR_PORT` перед запуском установщика.
+Установщик сам проверяет порты и при занятом порте по умолчанию берёт
+следующий свободный — в выводе будет и итоговый адрес, и строка «порт
+занят — использую …». Явно заданный порт не подменяется: если он занят,
+установка останавливается и просит выбрать другой. Порты задаются
+переменными `WEB_PORT`, `PROWLARR_PORT`, `RADARR_PORT`, `SONARR_PORT`,
+`QBITTORRENT_PORT`, `JELLYFIN_PORT`, `JELLYSEERR_PORT` перед запуском
+установщика.
+
+После запуска установщик проверяет не только API, но и веб-интерфейс по
+итоговому порту: если он не отвечает, в выводе будет подсказка посмотреть
+`docker compose logs web`.
 
 ## Полная установка
 
@@ -40,6 +48,12 @@ powershell -ExecutionPolicy Bypass -File .\install.ps1
 Дальше откройте CinePick по адресу из вывода и пройдите мастер первого
 запуска: TMDb → Jellyfin → Prowlarr → Radarr → Sonarr → qBittorrent →
 пароль сети → готово.
+
+Пароль сети — это HTTP Basic: браузер один раз спросит логин и пароль и
+запомнит их для этого адреса. Введите данные из вывода установщика или те,
+что задали на шаге «Доступ по сети» (после завершения мастера браузер
+спросит их ещё раз). Пока пароль не задан, страница мастера открывается
+без входа, а API закрыт.
 
 Jellyfin при первом запуске попросит создать администратора. API-ключ
 Jellyfin создаётся в Dashboard → API Keys и вводится в мастере.

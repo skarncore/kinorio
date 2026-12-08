@@ -1,6 +1,6 @@
 [project]
 name = "cinepick"
-version = "1.23.0"
+version = "1.24.0"
 description = "CinePick — three trailers, one choice. Self-hosted picker for Jellyfin."
 requires-python = ">=3.11"
 dependencies = [

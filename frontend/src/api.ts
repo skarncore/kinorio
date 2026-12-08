@@ -48,9 +48,17 @@ export class ApiError extends Error {
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
   const response = await fetch(path, {
     ...init,
-    headers: { "Content-Type": "application/json", ...(init?.headers || {}) },
+    headers: {
+      "Content-Type": "application/json",
+      ...basicAuthHeader(),
+      ...(init?.headers || {}),
+    },
   });
   if (!response.ok) {
+    if (response.status === 401) {
+      // Сохранённые в этой вкладке данные не подошли — не зацикливаемся.
+      clearBasicAuth();
+    }
     let detail = `HTTP ${response.status}`;
     try {
       const body = await response.json();
@@ -65,12 +73,43 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
 }
 
 const SETUP_TOKEN_KEY = "cinepick.setupToken";
+const BASIC_AUTH_KEY = "cinepick.basicAuth";
 
 export function getSetupToken(): string {
   try {
     return window.localStorage.getItem(SETUP_TOKEN_KEY) ?? "";
   } catch {
     return "";
+  }
+}
+
+/** Basic-авторизация текущей вкладки: пароль из мастера не должен теряться. */
+export function setBasicAuth(username: string, password: string): void {
+  try {
+    const raw = `${username}:${password}`;
+    const bytes = new TextEncoder().encode(raw);
+    let binary = "";
+    for (const byte of bytes) binary += String.fromCharCode(byte);
+    window.sessionStorage.setItem(BASIC_AUTH_KEY, window.btoa(binary));
+  } catch {
+    /* sessionStorage может быть недоступен */
+  }
+}
+
+export function clearBasicAuth(): void {
+  try {
+    window.sessionStorage.removeItem(BASIC_AUTH_KEY);
+  } catch {
+    /* ignore */
+  }
+}
+
+function basicAuthHeader(): Record<string, string> {
+  try {
+    const token = window.sessionStorage.getItem(BASIC_AUTH_KEY);
+    return token ? { Authorization: `Basic ${token}` } : {};
+  } catch {
+    return {};
   }
 }
 

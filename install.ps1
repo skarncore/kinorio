@@ -55,6 +55,16 @@ function Set-Env([string]$key, [string]$value) {
 }
 
 function Get-LanIp {
+    # Берём интерфейс маршрута по умолчанию, иначе можно вернуть адрес
+    # Hyper-V/WSL/VPN и напечатать недоступный URL.
+    $route = Get-NetRoute -DestinationPrefix "0.0.0.0/0" -ErrorAction SilentlyContinue |
+        Sort-Object RouteMetric | Select-Object -First 1
+    if ($route) {
+        $ip = Get-NetIPAddress -InterfaceIndex $route.ifIndex -AddressFamily IPv4 -ErrorAction SilentlyContinue |
+            Where-Object { $_.IPAddress -notlike "127.*" -and $_.IPAddress -notlike "169.254.*" } |
+            Select-Object -First 1 -ExpandProperty IPAddress
+        if ($ip) { return $ip }
+    }
     $ip = Get-NetIPAddress -AddressFamily IPv4 -ErrorAction SilentlyContinue |
         Where-Object { $_.IPAddress -notlike "127.*" -and $_.IPAddress -notlike "169.254.*" } |
         Select-Object -First 1 -ExpandProperty IPAddress
@@ -62,14 +72,51 @@ function Get-LanIp {
     return "127.0.0.1"
 }
 
+function Test-PortFree([int]$Port) {
+    try {
+        $listener = [System.Net.Sockets.TcpListener]::new([System.Net.IPAddress]::Any, $Port)
+        $listener.Start()
+        $listener.Stop()
+        return $true
+    } catch {
+        return $false
+    }
+}
+
+$script:UsedPorts = @()
+function Choose-Port([string]$Name, [string]$EnvName, [int]$Port, [bool]$Explicit) {
+    $start = $Port
+    while (($script:UsedPorts -contains $Port) -or (-not (Test-PortFree $Port))) {
+        if ($Explicit) {
+            Write-Error "Порт $Port для $Name занят. Освободите его или задайте другой: `$env:$EnvName=<порт>"
+        }
+        $Port += 1
+        if ($Port -gt $start + 100) {
+            Write-Error "Не удалось найти свободный порт для $Name (проверяли $start…$Port). Задайте `$env:$EnvName."
+        }
+    }
+    if ($Port -ne $start) {
+        Write-Host "Порт $start для $Name занят — использую $Port."
+    }
+    $script:UsedPorts += $Port
+    return $Port
+}
+
 $LanIp = Get-LanIp
-$WebPort = if ($env:WEB_PORT) { $env:WEB_PORT } else { "8080" }
-$ProwlarrPort = if ($env:PROWLARR_PORT) { $env:PROWLARR_PORT } else { "9696" }
-$RadarrPort = if ($env:RADARR_PORT) { $env:RADARR_PORT } else { "7878" }
-$SonarrPort = if ($env:SONARR_PORT) { $env:SONARR_PORT } else { "8989" }
-$QbitPort = if ($env:QBITTORRENT_PORT) { $env:QBITTORRENT_PORT } else { "8081" }
-$JellyfinPort = if ($env:JELLYFIN_PORT) { $env:JELLYFIN_PORT } else { "8096" }
-$JellyseerrPort = if ($env:JELLYSEERR_PORT) { $env:JELLYSEERR_PORT } else { "5055" }
+$WebPortExplicit = [bool]$env:WEB_PORT
+$ProwlarrPortExplicit = [bool]$env:PROWLARR_PORT
+$RadarrPortExplicit = [bool]$env:RADARR_PORT
+$SonarrPortExplicit = [bool]$env:SONARR_PORT
+$QbitPortExplicit = [bool]$env:QBITTORRENT_PORT
+$JellyfinPortExplicit = [bool]$env:JELLYFIN_PORT
+$JellyseerrPortExplicit = [bool]$env:JELLYSEERR_PORT
+$WebPort = if ($env:WEB_PORT) { [int]$env:WEB_PORT } else { 8080 }
+$ProwlarrPort = if ($env:PROWLARR_PORT) { [int]$env:PROWLARR_PORT } else { 9696 }
+$RadarrPort = if ($env:RADARR_PORT) { [int]$env:RADARR_PORT } else { 7878 }
+$SonarrPort = if ($env:SONARR_PORT) { [int]$env:SONARR_PORT } else { 8989 }
+$QbitPort = if ($env:QBITTORRENT_PORT) { [int]$env:QBITTORRENT_PORT } else { 8081 }
+$JellyfinPort = if ($env:JELLYFIN_PORT) { [int]$env:JELLYFIN_PORT } else { 8096 }
+$JellyseerrPort = if ($env:JELLYSEERR_PORT) { [int]$env:JELLYSEERR_PORT } else { 5055 }
 
 $PgPass = New-Hex 24
 $WebPass = New-Hex 12
@@ -143,6 +190,23 @@ function Wait-Health {
     return $false
 }
 
+function Wait-Web {
+    for ($i = 0; $i -lt 30; $i++) {
+        try {
+            $response = Invoke-WebRequest -UseBasicParsing -TimeoutSec 5 "http://127.0.0.1:$WebPort/api/health"
+            if ($response.StatusCode -eq 200) {
+                Write-Host "Веб-интерфейс отвечает на порту $WebPort."
+                return $true
+            }
+        } catch {
+            # web мог ещё не подняться
+        }
+        Start-Sleep -Seconds 2
+    }
+    Write-Warning "Веб-интерфейс не открылся на http://127.0.0.1:$WebPort. Проверьте: docker compose ps web; docker compose logs web"
+    return $false
+}
+
 function Backup-Db {
     New-Item -ItemType Directory -Force -Path backups | Out-Null
     $stamp = Get-Date -Format "yyyyMMdd-HHmmss"
@@ -194,12 +258,26 @@ if ((-not $Update) -and (Test-Path .env) -and (-not $Force)) {
 if ($Update) {
     if (-not (Test-Path .env)) { Write-Error ".env не найден — выполните установку без -Update." }
     Write-Host "Пересобираю и перезапускаю CinePick…"
+    if (-not $env:WEB_PORT) {
+        $envWebLine = Get-Content .env | Where-Object { $_ -match '^WEB_PORT=' } | Select-Object -Last 1
+        if ($envWebLine) { $WebPort = [int](($envWebLine -split '=', 2)[1]) }
+    }
     Invoke-Compose ($composeArgs + @("--profile", "companions", "--profile", "extras", "--profile", "worker", "up", "-d", "--build"))
     Wait-Health | Out-Null
+    Wait-Web | Out-Null
     Write-Host "Обновление завершено."
     exit 0
 }
 
+
+# Свежая установка: свободные порты вместо занятых по умолчанию.
+$WebPort = Choose-Port "CinePick" "WEB_PORT" $WebPort $WebPortExplicit
+$ProwlarrPort = Choose-Port "Prowlarr" "PROWLARR_PORT" $ProwlarrPort $ProwlarrPortExplicit
+$RadarrPort = Choose-Port "Radarr" "RADARR_PORT" $RadarrPort $RadarrPortExplicit
+$SonarrPort = Choose-Port "Sonarr" "SONARR_PORT" $SonarrPort $SonarrPortExplicit
+$QbitPort = Choose-Port "qBittorrent" "QBITTORRENT_PORT" $QbitPort $QbitPortExplicit
+$JellyfinPort = Choose-Port "Jellyfin" "JELLYFIN_PORT" $JellyfinPort $JellyfinPortExplicit
+$JellyseerrPort = Choose-Port "Jellyseerr" "JELLYSEERR_PORT" $JellyseerrPort $JellyseerrPortExplicit
 
 Write-Host "Запускаем CinePick и companion-сервисы…"
 Invoke-Compose ($composeArgs + @("--profile", "companions", "--profile", "extras", "--profile", "worker", "up", "-d", "--build"))
@@ -240,6 +318,7 @@ foreach ($pair in @(@("prowlarr", "PROWLARR_API_KEY"), @("radarr", "RADARR_API_K
 # и пароля qBittorrent их нужно пересоздать, иначе мастер увидит старые значения.
 Invoke-Compose ($composeArgs + @("up", "-d", "--force-recreate", "api", "worker")) | Out-Null
 Wait-Health | Out-Null
+Wait-Web | Out-Null
 
 Write-Host ""
 Write-Host "Готово."
