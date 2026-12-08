@@ -413,6 +413,7 @@ class RequestOut(BaseModel):
     target: str
     external_id: str | None = None
     status: str
+    quality: str | None = None
     progress: float = 0.0
     download: DownloadItem | None = None
     waiting_release: bool = False

@@ -6,6 +6,7 @@ from typing import Any
 from ..cache import make_key
 from ..config import get_settings
 from ..http import UpstreamError, get_http
+from ..quality import meets_quality
 from .base import cached_call, download_id_key, indexer_from_history, memoized
 
 log = logging.getLogger(__name__)
@@ -64,6 +65,46 @@ class RadarrClient:
                 "removeFromClient": "true",
                 "blocklist": str(bool(blocklist)).lower(),
             },
+            headers=self._headers,
+        )
+
+    def grabbed_history(self, movie_id: int) -> dict[str, Any] | None:
+        """Последнее событие «grabbed» по фильму — что именно качали."""
+        if self.mock or not self.enabled:
+            return None
+        base = self.settings.radarr_url.rstrip("/")
+        events = get_http().get_json(
+            "radarr",
+            f"{base}/api/v3/history/movie",
+            params={"movieId": int(movie_id)},
+            headers=self._headers,
+        )
+        for event in events if isinstance(events, list) else []:
+            if str(event.get("eventType") or "") == "grabbed":
+                return event
+        return None
+
+    def mark_history_failed(self, history_id: int) -> None:
+        """Пометить загрузку неудачной — Radarr отправит релиз в блоклист."""
+        if self.mock or not self.enabled:
+            return
+        base = self.settings.radarr_url.rstrip("/")
+        get_http().request(
+            "radarr",
+            "POST",
+            f"{base}/api/v3/history/failed/{int(history_id)}",
+            headers=self._headers,
+        )
+
+    def delete_movie_file(self, file_id: int) -> None:
+        """Удалить файл фильма, оставив сам фильм в Radarr."""
+        if self.mock or not self.enabled:
+            return
+        base = self.settings.radarr_url.rstrip("/")
+        get_http().request(
+            "radarr",
+            "DELETE",
+            f"{base}/api/v3/moviefile/{int(file_id)}",
             headers=self._headers,
         )
 
@@ -383,19 +424,28 @@ class RadarrClient:
             headers=self._headers,
         )
 
-    def statuses(self) -> dict[int, str]:
-        """tmdb_id → статус: одним проходом по /movie и /queue.
+    def movies(self) -> list[dict[str, Any]]:
+        """Все фильмы Radarr одним запросом (для статусов и сторожа файлов)."""
+        if self.mock or not self.enabled:
+            return []
+        data = get_http().get_json(
+            "radarr",
+            f"{self.settings.radarr_url.rstrip('/')}/api/v3/movie",
+            headers=self._headers,
+        )
+        return list(data) if isinstance(data, list) else []
 
-        Раньше на каждую заявку уходило два HTTP-запроса в Radarr, и обход
-        50 заявок не укладывался в минуту — планировщик пропускал запуски,
-        и статусы «залипали» (в медиатеке есть, заявка всё ещё searching).
+    def snapshot(self) -> dict[int, dict[str, Any]]:
+        """tmdb_id → {status, quality, movie_id, file_id, profile_id}.
+
+        Одним проходом по /movie и /queue. Раньше на каждую заявку уходило
+        два HTTP-запроса, и обход 50 заявок не укладывался в минуту —
+        планировщик пропускал запуски, статусы «залипали».
         """
         if self.mock or not self.enabled:
             return {}
         base = self.settings.radarr_url.rstrip("/")
-        movies = get_http().get_json(
-            "radarr", f"{base}/api/v3/movie", headers=self._headers
-        )
+        movies = self.movies()
         try:
             queue = get_http().get_json(
                 "radarr",
@@ -409,20 +459,34 @@ class RadarrClient:
             int((record.get("movie") or {}).get("tmdbId") or 0)
             for record in (queue or {}).get("records", [])
         }
-        result: dict[int, str] = {}
-        for movie in movies if isinstance(movies, list) else []:
+        result: dict[int, dict[str, Any]] = {}
+        for movie in movies:
             tmdb_id = int(movie.get("tmdbId") or 0)
             if not tmdb_id:
                 continue
+            movie_file = movie.get("movieFile") or {}
+            quality = ((movie_file.get("quality") or {}).get("quality") or {}).get(
+                "name"
+            )
             if movie.get("hasFile"):
-                result[tmdb_id] = "available"
+                result[tmdb_id] = {
+                    "status": "available",
+                    "quality": quality,
+                    "movie_id": int(movie.get("id") or 0),
+                    "file_id": int(movie_file.get("id") or 0),
+                    "profile_id": int(movie.get("qualityProfileId") or 0),
+                }
             elif tmdb_id in queued:
-                result[tmdb_id] = "downloading"
+                result[tmdb_id] = {"status": "downloading", "quality": None}
             else:
-                result[tmdb_id] = "searching"
+                result[tmdb_id] = {"status": "searching", "quality": None}
         return result
 
-    def status(self, tmdb_id: int) -> str:
+    def statuses(self) -> dict[int, str]:
+        """tmdb_id → статус (без учёта запрошенного качества)."""
+        return {key: str(value["status"]) for key, value in self.snapshot().items()}
+
+    def status(self, tmdb_id: int, quality: str | None = None) -> str:
         if self.mock:
             return "requested"
         if not self.enabled:
@@ -434,6 +498,13 @@ class RadarrClient:
         if isinstance(movies, list) and movies:
             item = movies[0]
             if item.get("hasFile"):
+                movie_file = item.get("movieFile") or {}
+                file_quality = (
+                    (movie_file.get("quality") or {}).get("quality") or {}
+                ).get("name")
+                if not meets_quality(quality, file_quality):
+                    # Файл есть, но ниже запрошенного: заявка ещё не выполнена.
+                    return "upgrading"
                 return "available"
             queue = get_http().get_json(
                 "radarr",

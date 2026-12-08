@@ -42,3 +42,15 @@ describe("applyRequest", () => {
     expect(result.action).toBe("watch_status");
   });
 });
+
+describe("applyRequest: файл ниже запрошенного", () => {
+  it("заявка 4K с файлом 1080p не считается выполненной", () => {
+    const result = applyRequest(
+      card({ status: "in_library", action: "play" }),
+      request("upgrading"),
+    );
+    expect(result.status).toBe("library_low_quality");
+    expect(result.action).toBe("watch_status");
+    expect(result.request_state).toBe("upgrading");
+  });
+});

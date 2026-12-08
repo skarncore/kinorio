@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
-ACTIVE_REQUEST_STATES = {"requested", "searching", "downloading"}
+ACTIVE_REQUEST_STATES = {"requested", "searching", "downloading", "upgrading"}
 TOP3_ELIGIBLE = {
     "in_library",
     "imported",
@@ -26,6 +26,14 @@ def _request_decision(request_state: str | None, in_library: bool) -> StatusDeci
         return StatusDecision("requested", "watch_status")
     if request_state == "downloading":
         return StatusDecision("downloading", "watch_status")
+    if request_state == "upgrading":
+        # Файл уже есть, но ниже запрошенного качества: заявка не выполнена,
+        # пока Radarr не поднимет разрешение.
+        return StatusDecision(
+            "library_low_quality",
+            "watch_status",
+            "скачано ниже запрошенного — ищем лучшее качество",
+        )
     if request_state == "failed":
         if in_library:
             return StatusDecision(

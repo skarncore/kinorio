@@ -561,7 +561,8 @@ export default function TitlePage({ onDetailLoaded }: TitlePageProps = {}) {
   }
   const activeRequest =
     displayed.request_state === "requested" ||
-    displayed.request_state === "downloading";
+    displayed.request_state === "downloading" ||
+    displayed.request_state === "upgrading";
   const canRequest =
     displayed.action === "request" ||
     displayed.action === "request_upgrade" ||
@@ -620,12 +621,19 @@ export default function TitlePage({ onDetailLoaded }: TitlePageProps = {}) {
             {displayed.media_type === "tv" && !!headerEpisodes && (
               <span>{plural(headerEpisodes, "серия", "серии", "серий")}</span>
             )}
-            {request?.download?.paused ? (
+            {request?.status === "upgrading" ? (
+              <span className="badge badge-library_low_quality">
+                {displayed.library_quality
+                  ? `${displayed.library_quality} · `
+                  : ""}
+                ищем {request.quality === "4k" ? "4K" : request.quality}
+              </span>
+            ) : request?.download?.paused ? (
               <span className="badge badge-downloading">На паузе</span>
             ) : (
               <StatusBadge status={displayed.status} warning={displayed.warning} />
             )}
-            {displayed.library_quality && (
+            {displayed.library_quality && request?.status !== "upgrading" && (
               <span className="badge badge-quality">{displayed.library_quality}</span>
             )}
             {displayed.audio_tracks?.slice(0, 3).map((track, index) => (
@@ -671,9 +679,13 @@ export default function TitlePage({ onDetailLoaded }: TitlePageProps = {}) {
             <div className="request-progress title-progress">
               <div className="workflow">
                 {[
-                  ["Запрошено", ["requested", "searching", "downloading", "available"]],
-                  ["Поиск", ["searching", "downloading", "available"]],
-                  ["Скачивание", ["downloading", "available"]],
+                  [
+                    "Запрошено",
+                    ["requested", "searching", "downloading", "upgrading", "available"],
+                  ],
+                  ["Поиск", ["searching", "downloading", "upgrading", "available"]],
+                  ["Скачивание", ["downloading", "upgrading", "available"]],
+                  ["Улучшение", ["upgrading", "available"]],
                   ["В библиотеке", ["available"]],
                 ].map(([label, states]) => {
                   const active = (states as string[]).includes(displayed.request_state || "");
@@ -730,9 +742,15 @@ export default function TitlePage({ onDetailLoaded }: TitlePageProps = {}) {
                       {dl?.speed_human && <span>{dl.speed_human}</span>}
                       {dl?.eta_human && <span>осталось {dl.eta_human}</span>}
                       {dl?.source && <span>{dl.source}</span>}
-                      {!dl && displayed.request_state !== "downloading" && (
-                        <span>заявка в очереди</span>
+                      {!dl && displayed.request_state === "upgrading" && (
+                        <span>
+                          ищем {request?.quality === "4k" ? "4K" : request?.quality}
+                        </span>
                       )}
+                      {!dl &&
+                        !["downloading", "upgrading"].includes(
+                          displayed.request_state || "",
+                        ) && <span>заявка в очереди</span>}
                       {dl && (
                         <button
                           type="button"
