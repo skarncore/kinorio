@@ -1,9 +1,11 @@
 import { useEffect, useMemo, useState } from "react";
-import { api, getSetupToken, setSetupToken } from "../api";
+import { ApiError, api, getSetupToken, setSetupToken } from "../api";
+import ConnectivitySection from "../components/ConnectivitySection";
 import type {
   JellyfinUsers,
   QbittorrentSetupState,
   ServiceSettings,
+  SetupCheckResult,
   SetupState,
 } from "../types";
 
@@ -115,6 +117,77 @@ function draftFor(service?: ServiceSettings | null): ServiceDraft {
   };
 }
 
+function failureTitle(check: SetupCheckResult): string {
+  switch (check.kind) {
+    case "auth":
+      return "Ключ не принят";
+    case "not_found":
+      return "Сервис ответил, но API не найден";
+    case "rate_limit":
+      return "Слишком много запросов";
+    case "server":
+      return "Ошибка на стороне сервиса";
+    case "timeout":
+      return "Проверка не завершилась вовремя";
+    case "network":
+      return "Нет соединения с сервисом";
+    case "config":
+      return "Не хватает настроек";
+    case "proxy":
+      return "Прокси или CinePick вернул ошибку";
+    case "transport":
+      return "Нет связи с CinePick";
+    default:
+      return "Проверка не пройдена";
+  }
+}
+
+/** Проверка не дошла до CinePick: это не ответ сервиса, а сбой транспорта. */
+function checkTransportFailure(err: unknown): SetupCheckResult {
+  const status = err instanceof ApiError ? err.status : null;
+  const raw = err instanceof Error ? err.message : String(err);
+  if (status === 504) {
+    return {
+      ok: false,
+      kind: "timeout",
+      status,
+      message: "CinePick не дождался ответа на запрос проверки (HTTP 504)",
+      hint:
+        "Это ответ прокси или самого CinePick, а не сервиса. Повторите проверку; " +
+        "если 504 повторяется — проверьте, что сервис доступен с сервера CinePick.",
+    };
+  }
+  if (status === 502 || status === 503) {
+    return {
+      ok: false,
+      kind: "proxy",
+      status,
+      message: `CinePick вернул HTTP ${status} вместо результата проверки`,
+      hint:
+        "Обычно это прокси или перезапуск CinePick. Подождите несколько секунд " +
+        "и повторите.",
+    };
+  }
+  if (status === 403) {
+    return {
+      ok: false,
+      kind: "config",
+      status,
+      message: "Нет доступа к проверке (HTTP 403)",
+      hint: "Откройте CinePick на самом сервере или обновите SETUP_TOKEN.",
+    };
+  }
+  return {
+    ok: false,
+    kind: "transport",
+    status,
+    message: raw || "Браузер не получил ответ от CinePick",
+    hint:
+      "Проверьте, что CinePick запущен и доступен по этому адресу, затем " +
+      "повторите.",
+  };
+}
+
 export default function SetupPage({ onDone }: Props) {
   const [state, setState] = useState<SetupState | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
@@ -124,8 +197,10 @@ export default function SetupPage({ onDone }: Props) {
   const [stepIndex, setStepIndex] = useState(0);
   const [drafts, setDrafts] = useState<Record<string, ServiceDraft>>({});
   const [busy, setBusy] = useState(false);
+  const [logBusy, setLogBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [warning, setWarning] = useState<string | null>(null);
+  const [checkFailure, setCheckFailure] = useState<SetupCheckResult | null>(null);
   const [authUser, setAuthUser] = useState("cinepick");
   const [authPassword, setAuthPassword] = useState("");
   const [authBusy, setAuthBusy] = useState(false);
@@ -205,11 +280,13 @@ export default function SetupPage({ onDone }: Props) {
       [id]: { ...(prev[id] ?? draftFor(service)), ...patch },
     }));
     setError(null);
+    setCheckFailure(null);
   };
 
   const goNext = () => {
     setError(null);
     setWarning(null);
+    setCheckFailure(null);
     setJellyfinUsers(null);
     setJellyfinMode("key");
     setJellyfinAdminPass("");
@@ -220,10 +297,22 @@ export default function SetupPage({ onDone }: Props) {
   const goBack = () => {
     setError(null);
     setWarning(null);
+    setCheckFailure(null);
     setJellyfinUsers(null);
     setJellyfinMode("key");
     setJellyfinAdminPass("");
     setStepIndex((index) => Math.max(index - 1, 0));
+  };
+
+  const afterPassed = async (serviceId: string) => {
+    if (serviceId === "jellyfin") {
+      const users = await api.setupJellyfinUsers().catch(() => null);
+      if (users && users.users.length > 0) {
+        setJellyfinUsers(users);
+        return;
+      }
+    }
+    goNext();
   };
 
   const saveService = async () => {
@@ -231,6 +320,7 @@ export default function SetupPage({ onDone }: Props) {
     setBusy(true);
     setError(null);
     setWarning(null);
+    setCheckFailure(null);
     try {
       const key = draft.key.trim();
       if (!serviceStep.optional && !key && !service.key_set) {
@@ -255,19 +345,18 @@ export default function SetupPage({ onDone }: Props) {
           url: serviceById(next, service.id)?.url ?? draft.url,
         },
       }));
-      const check = await api.setupCheck(service.id);
+      let check: SetupCheckResult;
+      try {
+        check = await api.setupCheck(service.id);
+      } catch (err) {
+        check = checkTransportFailure(err);
+      }
       if (!check.ok) {
-        setWarning(`Сервис не ответил: ${check.message}. Сохранить можно, но проверьте адрес и ключ.`);
+        // Шаг не пропускаем: сначала причина и повторная проверка.
+        setCheckFailure(check);
         return;
       }
-      if (service.id === "jellyfin") {
-        const users = await api.setupJellyfinUsers().catch(() => null);
-        if (users && users.users.length > 0) {
-          setJellyfinUsers(users);
-          return;
-        }
-      }
-      goNext();
+      await afterPassed(service.id);
     } catch (err) {
       setError(err instanceof Error ? err.message : "Не удалось сохранить");
     } finally {
@@ -386,6 +475,27 @@ export default function SetupPage({ onDone }: Props) {
     }
   };
 
+  const downloadLogs = async () => {
+    if (logBusy) return;
+    setLogBusy(true);
+    setError(null);
+    try {
+      const blob = await api.setupLogs();
+      const url = URL.createObjectURL(blob);
+      const link = document.createElement("a");
+      link.href = url;
+      link.download = "cinepick-logs.zip";
+      document.body.appendChild(link);
+      link.click();
+      link.remove();
+      URL.revokeObjectURL(url);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Не удалось собрать логи");
+    } finally {
+      setLogBusy(false);
+    }
+  };
+
   const applyToken = async () => {
     setTokenBusy(true);
     setLoadError(null);
@@ -476,7 +586,39 @@ export default function SetupPage({ onDone }: Props) {
   return (
     <div className="setup-page">
       <div className="setup-card">
-        <p className="eyebrow">Первый запуск · шаг {stepIndex + 1} из {STEP_ORDER.length}</p>
+        <div className="setup-card-head">
+          <p className="eyebrow">
+            Первый запуск · шаг {stepIndex + 1} из {STEP_ORDER.length}
+          </p>
+          <button
+            className="setup-log-button"
+            type="button"
+            onClick={() => void downloadLogs()}
+            disabled={logBusy}
+            title="Скачать логи"
+            aria-label="Скачать логи"
+          >
+            {logBusy ? (
+              "…"
+            ) : (
+              <svg
+                viewBox="0 0 24 24"
+                width="16"
+                height="16"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth="1.8"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+                aria-hidden
+              >
+                <path d="M12 3v12" />
+                <path d="M7 10l5 5 5-5" />
+                <path d="M4 21h16" />
+              </svg>
+            )}
+          </button>
+        </div>
         <div className="setup-progress" aria-hidden="true">
           <span style={{ width: `${progress}%` }} />
         </div>
@@ -582,6 +724,7 @@ export default function SetupPage({ onDone }: Props) {
                 />
               </label>
             )}
+            {service.id === "tmdb" && <ConnectivitySection setup />}
             {service.id === "jellyfin" && jellyfinMode === "new" && (
               <>
                 <label className="settings-field">
@@ -680,10 +823,26 @@ export default function SetupPage({ onDone }: Props) {
               </>
             )}
             {error && <p className="form-error">{error}</p>}
-            {warning && (
-              <p className="form-warning">
-                {warning}
-              </p>
+            {warning && <p className="form-warning">{warning}</p>}
+            {checkFailure && (
+              <div className="setup-check-failure" role="alert">
+                <strong>{failureTitle(checkFailure)}</strong>
+                {checkFailure.hint && (
+                  <p className="hint">{checkFailure.hint}</p>
+                )}
+                <details className="setup-check-details">
+                  <summary>Технические детали</summary>
+                  <p>{checkFailure.message}</p>
+                </details>
+                <button
+                  type="button"
+                  className="btn btn-ghost setup-check-retry"
+                  onClick={saveService}
+                  disabled={busy}
+                >
+                  Проверить снова
+                </button>
+              </div>
             )}
             <div className="settings-actions">
               <button className="btn btn-ghost" type="button" onClick={goBack} disabled={busy}>
@@ -699,11 +858,7 @@ export default function SetupPage({ onDone }: Props) {
                   Продолжить в mock-режиме
                 </button>
               )}
-              {warning && (
-                <button className="btn btn-ghost" type="button" onClick={goNext} disabled={busy}>
-                  Продолжить всё равно
-                </button>
-              )}
+
               <button
                 className="btn btn-primary"
                 type="button"
@@ -833,11 +988,7 @@ export default function SetupPage({ onDone }: Props) {
               <button className="btn btn-ghost" type="button" onClick={goNext} disabled={qbitBusy}>
                 Пропустить
               </button>
-              {warning && (
-                <button className="btn btn-ghost" type="button" onClick={goNext} disabled={qbitBusy}>
-                  Продолжить всё равно
-                </button>
-              )}
+
               <button
                 className="btn btn-primary"
                 type="button"

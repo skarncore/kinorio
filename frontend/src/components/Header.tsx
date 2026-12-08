@@ -14,7 +14,7 @@ const SECTIONS = [
   { to: "/library", label: "Медиатека" },
   { to: "/downloads", label: "Загрузки" },
   { to: "/following", label: "Слежу" },
-  { to: "/history", label: "История" },
+  { to: "/history", label: "История просмотра" },
 ];
 
 export default function Header() {
@@ -68,7 +68,7 @@ export default function Header() {
         <NavLink to="/library">Медиатека</NavLink>
         <NavLink to="/downloads">Загрузки</NavLink>
         <NavLink to="/following">Слежу</NavLink>
-        <NavLink to="/history">История</NavLink>
+        <NavLink to="/history">История просмотра</NavLink>
         <NavLink
           to="/settings"
           className="nav-icon"

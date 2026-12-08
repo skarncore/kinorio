@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { useNavigate, useParams, useSearchParams } from "react-router-dom";
 import { ApiError, api } from "../api";
 import TitleDiagnostics from "../components/TitleDiagnostics";
+import RatingPromptModal from "../components/RatingPromptModal";
 import MiniTitleCard from "../components/MiniTitleCard";
 import StatusBadge from "../components/StatusBadge";
 import TrailerModal from "../components/TrailerModal";
@@ -568,6 +569,7 @@ export default function TitlePage({ onDetailLoaded }: TitlePageProps = {}) {
 
   return (
     <div className="title-page">
+      <RatingPromptModal tmdbId={Number(tmdbId)} mediaType={mediaType} />
       <button className="btn btn-ghost title-back" onClick={() => navigate(-1)}>
         ← Назад
       </button>

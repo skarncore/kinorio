@@ -112,6 +112,14 @@ def prometheus_metrics() -> Response:
     return Response(metrics.render(), media_type="text/plain; version=0.0.4")
 
 
+@router.get("/system/connectivity")
+def connectivity_check(force: bool = False) -> dict:
+    """Внешние хосты: DNS, IP, HTTP-код и задержка (кэш на минуту)."""
+    from ..services import connectivity
+
+    return connectivity.run(force=force)
+
+
 @router.get("/system/checks")
 def service_checks() -> dict:
     """Проверка qBittorrent и эндпоинта серий Sonarr (кэш на час)."""

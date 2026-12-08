@@ -252,15 +252,3 @@ def test_watched_survives_jellyfin_forgetting(client, monkeypatch):
     assert 49047 not in tmdb_ids
 
 
-def test_history_keeps_only_sessions_with_selection(client):
-    session_id = create_session(client)
-    payload = generate(client, session_id)
-    assert client.get("/api/history").json() == []
-
-    title_id = payload["cards"][0]["title_id"]
-    selected = client.post(f"/api/sessions/{session_id}/select", json={"title_id": title_id})
-    assert selected.status_code == 200, selected.text
-
-    history = client.get("/api/history").json()
-    assert [item["id"] for item in history] == [session_id]
-    assert history[0]["selected"]["title_id"] == title_id

@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { api } from "../api";
+import ConnectivitySection from "../components/ConnectivitySection";
 import DownloadSettingsSection from "../components/DownloadSettingsSection";
 import NotificationSettingsSection from "../components/NotificationSettingsSection";
 import ScreenDiagnostics from "../components/ScreenDiagnostics";
@@ -483,7 +484,12 @@ export default function SettingsPage() {
 
           {section === "qbittorrent" && <QbittorrentSection />}
 
-          {section === "services" && <ServiceChecksSection />}
+          {section === "services" && (
+            <>
+              <ServiceChecksSection />
+              <ConnectivitySection />
+            </>
+          )}
 
           {error && <p className="form-error">{error}</p>}
           {!data && !error && (

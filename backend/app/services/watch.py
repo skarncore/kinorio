@@ -7,6 +7,7 @@
 from __future__ import annotations
 
 import logging
+from datetime import datetime, timezone
 from typing import Any
 
 from sqlalchemy import select
@@ -16,13 +17,16 @@ from ..cache import cache, make_key
 from ..config import get_settings
 from ..db import session_scope
 from ..http import UpstreamError, get_http
-from ..models import User, WatchProgress
+from ..models import Title, User, WatchProgress
 from ..utils import utcnow
 from .jellyfin import jellyfin
 
 log = logging.getLogger(__name__)
 
 TICKS = 10_000_000
+# Титры занимают до 10%: завершённым считаем просмотр от 90%.
+WATCHED_RATIO = 0.90
+MIN_PROGRESS_RATIO = 0.03
 
 
 def _users(client: Any) -> list[dict[str, Any]]:
@@ -62,12 +66,20 @@ def _ensure_user(db: Session, jf_user: dict[str, Any]) -> str:
 
 
 def _series_tmdb(client: Any, series_id: str) -> int | None:
-    key = make_key("jellyfin", "series-tmdb", series_id)
+    key = make_key("jellyfin", "series-tmdb2", series_id)
 
     def load() -> int | None:
+        # /Items/{id} у Jellyfin 10.10 отвечает 400; нужен путь через
+        # пользователя, иначе TMDb-идентификатор сериала не находится.
+        user = client._resolve_user()
+        path = (
+            f"/Users/{user}/Items/{series_id}"
+            if user
+            else f"/Items/{series_id}"
+        )
         data = get_http().get_json(
             "jellyfin",
-            client._url(f"/Items/{series_id}"),
+            client._url(path),
             params={"Fields": "ProviderIds"},
             headers=client._headers,
         )
@@ -81,12 +93,82 @@ def _series_tmdb(client: Any, series_id: str) -> int | None:
     return int(value) if isinstance(value, int) else None
 
 
+def _is_watched(played: bool, position: int, duration: int) -> bool:
+    if played:
+        return True
+    return duration > 0 and position / duration >= WATCHED_RATIO
+
+
+def _last_played(user_data: dict[str, Any]) -> datetime | None:
+    raw = str(user_data.get("LastPlayedDate") or "")
+    if not raw:
+        return None
+    try:
+        parsed = datetime.fromisoformat(raw.replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    if parsed.tzinfo is not None:
+        parsed = parsed.astimezone(timezone.utc).replace(tzinfo=None)
+    return parsed
+
+
+def _snapshot(
+    db: Session, tmdb_id: int, media_type: str, item: dict[str, Any]
+) -> tuple[str, int | None, str | None]:
+    """Название/год/постер на момент просмотра — история должна пережить удаление."""
+    row = db.scalar(
+        select(Title).where(
+            Title.tmdb_id == int(tmdb_id), Title.media_type == media_type
+        )
+    )
+    if row is not None:
+        return row.title, row.year, row.poster_path
+    if media_type == "tv":
+        name = str(item.get("SeriesName") or item.get("Name") or "")
+        year = item.get("SeriesProductionYear") or item.get("ProductionYear")
+    else:
+        name = str(item.get("Name") or "")
+        year = item.get("ProductionYear")
+    try:
+        parsed_year = int(year) if year else None
+    except (TypeError, ValueError):
+        parsed_year = None
+    return name[:300], parsed_year, None
+
+
+def _drop_stale(
+    db: Session,
+    user_id: str,
+    episode_tmdb: int | None,
+    series_tmdb: int,
+    season: int,
+    episode: int,
+) -> None:
+    """Убрать запись, созданную до исправления: эпизод как отдельный «сериал»."""
+    if not episode_tmdb or int(episode_tmdb) == int(series_tmdb):
+        return
+    stale = db.scalar(
+        select(WatchProgress).where(
+            WatchProgress.user_id == user_id,
+            WatchProgress.tmdb_id == int(episode_tmdb),
+            WatchProgress.media_type == "tv",
+            WatchProgress.season == season,
+            WatchProgress.episode == episode,
+        )
+    )
+    if stale is not None:
+        db.delete(stale)
+
+
 def _progress(db: Session, user_id: str, item: dict[str, Any]) -> bool:
     media_type = "tv" if item.get("Type") == "Episode" else "movie"
     ids = item.get("ProviderIds") or {}
-    tmdb_id = int(ids.get("Tmdb") or 0) or None
+    episode_tmdb = int(ids.get("Tmdb") or 0) or None
+    tmdb_id = episode_tmdb
     if media_type == "tv":
-        tmdb_id = int((item.get("SeriesProviderIds") or {}).get("Tmdb") or 0) or tmdb_id
+        # У серии свой TMDb id; для истории нужен id сериала, иначе каждый
+        # эпизод становится отдельным «сериалом».
+        tmdb_id = int((item.get("SeriesProviderIds") or {}).get("Tmdb") or 0) or None
         if not tmdb_id and item.get("SeriesId"):
             tmdb_id = _series_tmdb(jellyfin(), str(item["SeriesId"]))
     if not tmdb_id:
@@ -97,8 +179,14 @@ def _progress(db: Session, user_id: str, item: dict[str, Any]) -> bool:
     user_data = item.get("UserData") or {}
     position = int(user_data.get("PlaybackPositionTicks") or 0) // TICKS
     duration = int(item.get("RunTimeTicks") or 0) // TICKS
-    watched = bool(user_data.get("Played"))
+    played = bool(user_data.get("Played"))
+    watched = _is_watched(played, position, duration)
+    last_played = _last_played(user_data)
+    # PlayCount — только из Jellyfin: не выдумываем просмотр по позиции.
+    play_count = int(user_data.get("PlayCount") or 0)
+    title_text, year_text, poster_path = _snapshot(db, int(tmdb_id), media_type, item)
 
+    ratio = (position / duration) if duration > 0 else 0.0
     row = db.scalar(
         select(WatchProgress).where(
             WatchProgress.user_id == user_id,
@@ -109,6 +197,9 @@ def _progress(db: Session, user_id: str, item: dict[str, Any]) -> bool:
         )
     )
     now = utcnow()
+    if row is None and not watched and ratio < MIN_PROGRESS_RATIO:
+        # открыли на пару секунд и закрыли — в историю не тащим
+        return False
     if row is None:
         row = WatchProgress(
             user_id=user_id,
@@ -118,18 +209,78 @@ def _progress(db: Session, user_id: str, item: dict[str, Any]) -> bool:
             episode=episode,
             position_seconds=max(0, position),
             duration_seconds=max(0, duration),
+            play_count=play_count,
+            title=title_text,
+            year=year_text,
+            poster_path=poster_path,
             watched=watched,
-            watched_at=now if watched else None,
+            last_played_at=last_played,
+            watched_at=last_played if watched else None,
         )
         db.add(row)
+        if media_type == "tv":
+            _drop_stale(db, user_id, episode_tmdb, tmdb_id, season, episode)
         return True
     row.position_seconds = max(0, position)
     row.duration_seconds = max(0, duration) or row.duration_seconds
-    if watched and not row.watched:
-        row.watched_at = now
+    row.play_count = play_count
+    if last_played and (row.last_played_at is None or last_played > row.last_played_at):
+        row.last_played_at = last_played
+    if title_text:
+        row.title = title_text
+    if year_text:
+        row.year = year_text
+    if poster_path:
+        row.poster_path = poster_path
+    if watched:
+        if last_played:
+            if row.watched_at is None or last_played > row.watched_at:
+                row.watched_at = last_played
+        elif play_count == 0:
+            # позиция у концовки без Played/PlayCount — это resume, а не
+            # подтверждённый просмотр; времени у него нет.
+            row.watched_at = None
     row.watched = row.watched or watched
     row.updated_at = now
+    if media_type == "tv":
+        _drop_stale(db, user_id, episode_tmdb, tmdb_id, season, episode)
     return True
+
+
+def _cleanup_orphans(db: Session) -> int:
+    """Удалить записи с TMDb id, который не является сериалом.
+
+    Такие строки остались от старой синхронизации, когда за сериал
+    принимался TMDb id эпизода. Они не имеют названия и не отображаются.
+    """
+    from .tmdb import tmdb
+
+    ids = list(
+        db.scalars(
+            select(WatchProgress.tmdb_id)
+            .where(WatchProgress.media_type == "tv", WatchProgress.title == "")
+            .distinct()
+        )
+    )
+    removed = 0
+    for tmdb_id in ids:
+        try:
+            tmdb().details(int(tmdb_id), "tv")
+            continue
+        except UpstreamError as exc:
+            if exc.status != 404:
+                continue
+        except Exception:
+            continue
+        removed += (
+            db.query(WatchProgress)
+            .filter(
+                WatchProgress.media_type == "tv",
+                WatchProgress.tmdb_id == int(tmdb_id),
+            )
+            .delete(synchronize_session=False)
+        )
+    return removed
 
 
 def sync() -> int:
@@ -190,5 +341,6 @@ def sync() -> int:
                 seen.add(key)
                 if _progress(db, user_id, item):
                     saved += 1
+        _cleanup_orphans(db)
         db.commit()
     return saved

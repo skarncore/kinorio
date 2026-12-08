@@ -54,8 +54,9 @@ export default function MiniTitleCard({
         {showReason && card.reason && (
           <span className="title-mini-role">{card.reason}</span>
         )}
-        {showLibraryMeta && (card.library_quality || labels.length > 0) && (
+        {showLibraryMeta && (card.watched || card.library_quality || labels.length > 0) && (
           <span className="title-mini-badges">
+            {card.watched && <span className="badge badge-ok">просмотрено</span>}
             {card.library_quality && (
               <span className="badge badge-quality">{card.library_quality}</span>
             )}

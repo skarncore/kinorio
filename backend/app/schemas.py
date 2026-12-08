@@ -67,6 +67,7 @@ class Card(BaseModel):
     jellyfin_item_id: str | None = None
     score: float | None = None
     rating: float | None = None
+    watched: bool = False
     genre_names: list[str] = Field(default_factory=list)
     audio_verified: bool | None = None
     source_found: bool = False
@@ -710,9 +711,58 @@ class HistoryItem(BaseModel):
     cards: list[Card] = Field(default_factory=list)
 
 
+class WatchHistoryItem(BaseModel):
+    tmdb_id: int
+    media_type: str
+    season: int = 0
+    title: str
+    year: int | None = None
+    poster_url: str | None = None
+    poster_url_small: str | None = None
+    watched: bool
+    progress: float
+    watched_at: datetime | None = None
+    last_played_at: datetime | None = None
+    last_activity_at: datetime | None = None
+    updated_at: datetime
+    play_count: int = 0
+    rating: int | None = None
+    episodes_total: int | None = None
+    episodes_watched: int | None = None
+    last_position_seconds: int | None = None
+    duration_seconds: int | None = None
+
+
+class WatchHistoryPage(BaseModel):
+    items: list[WatchHistoryItem] = Field(default_factory=list)
+    total: int = 0
+    offset: int = 0
+    limit: int = 30
+    has_more: bool = False
+
+
 class RatingIn(BaseModel):
-    title_id: str
-    value: int = Field(ge=-1, le=1)
+    tmdb_id: int
+    media_type: str = "movie"
+    season: int = 0
+    value: int | None = Field(default=None, ge=0, le=10)
+
+
+class RatingPromptOut(BaseModel):
+    tmdb_id: int
+    media_type: str
+    season: int
+    title: str
+    year: int | None = None
+    poster_url: str | None = None
+    watched_at: datetime | None = None
+
+
+class RatingPromptDismissIn(BaseModel):
+    tmdb_id: int
+    media_type: str = "movie"
+    season: int = 0
+    forever: bool = False
 
 
 class WatchlistIn(BaseModel):

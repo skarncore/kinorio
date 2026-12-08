@@ -1,11 +1,13 @@
 from __future__ import annotations
 
+import io
 import json
 import logging
 import secrets
 from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi.responses import StreamingResponse
 from pydantic import BaseModel
 from sqlalchemy.orm import Session
 
@@ -73,6 +75,10 @@ class JellyfinProvisionIn(BaseModel):
 class CheckResult(BaseModel):
     ok: bool
     message: str
+    # ok | config | auth | not_found | rate_limit | server | timeout | network
+    kind: str = "ok"
+    status: int | None = None
+    hint: str | None = None
 
 
 class QbittorrentIn(BaseModel):
@@ -396,19 +402,92 @@ def setup_qbittorrent(
     return _qbittorrent_state(message)
 
 
+_HINTS = {
+    "config": "Проверьте, что адрес и ключ заполнены.",
+    "auth": "Ключ не принят. Для TMDb подойдёт API Key (v3) или Read Access Token (v4).",
+    "not_found": "Адрес отвечает, но нужного API нет. Проверьте порт и что это тот сервис.",
+    "rate_limit": "Слишком много запросов. Подождите минуту и проверьте снова.",
+    "server": "Ошибка на стороне сервиса или прокси. Ключ, скорее всего, ни при чём.",
+    "timeout": (
+        "Сервис не ответил за 4 секунды. Возможные причины: сервис занят или "
+        "ещё запускается, медленный диск, VPN/прокси или блокировка на пути."
+    ),
+    "network": (
+        "Нет соединения. Проверьте: сервис запущен, адрес и порт верны, из "
+        "контейнера CinePick есть доступ в эту сеть, DNS и VPN/прокси не мешают."
+    ),
+    "unknown": "Проверьте адрес, ключ и доступность сервиса.",
+}
+
+
+def _classify(exc: UpstreamError) -> tuple[str, str | None]:
+    status = exc.status
+    text = (exc.message or "").lower()
+    if status in (401, 403):
+        return "auth", _HINTS["auth"]
+    if status == 404:
+        return "not_found", _HINTS["not_found"]
+    if status == 429:
+        return "rate_limit", _HINTS["rate_limit"]
+    if status is not None and 500 <= status < 600:
+        return "server", _HINTS["server"]
+    if "timed out" in text or "timeout" in text:
+        return "timeout", _HINTS["timeout"]
+    if (
+        "network error" in text
+        or "connection" in text
+        or "name or service" in text
+        or "refused" in text
+    ):
+        return "network", _HINTS["network"]
+    return "unknown", _HINTS["unknown"]
+
+
+@router.get("/logs")
+def setup_logs(request: Request) -> StreamingResponse:
+    """ZIP с логами во время мастера: пароля веб-доступа ещё может не быть.
+
+    Доступ — как у остальных setup-эндпоинтов: loopback или X-Setup-Token.
+    """
+    _require_access(request)
+    from ..services import log_bundle
+
+    data, filename = log_bundle.build()
+    return StreamingResponse(
+        io.BytesIO(data),
+        media_type="application/zip",
+        headers={"Content-Disposition": f'attachment; filename="{filename}"'},
+    )
+
+
+@router.get("/connectivity")
+def setup_connectivity(request: Request, force: bool = False) -> dict[str, Any]:
+    """Внешние адреса на шаге TMDb: доступ по setup-ключу, не по паролю."""
+    _require_access(request)
+    from ..services import connectivity
+
+    return connectivity.run(force=force)
+
+
 @router.post("/check/{service_id}", response_model=CheckResult)
 def setup_check(
     service_id: str, request: Request, db: Session = Depends(get_db)
 ) -> CheckResult:
     _require_access(request)
     _ensure_not_complete(db)
-    if service_by_id(service_id) is None:
+    service = service_by_id(service_id)
+    if service is None:
         raise HTTPException(status_code=404, detail="unknown service")
     settings = get_settings()
     if settings.is_mock:
         return CheckResult(ok=True, message="mock-режим: проверка пропущена")
-    if not getattr(settings, service_by_id(service_id)["url"], ""):
-        return CheckResult(ok=False, message="Адрес не задан")
+    if not getattr(settings, service["url"], ""):
+        return CheckResult(
+            ok=False,
+            kind="config",
+            message="Адрес не задан",
+            hint=_HINTS["config"],
+        )
 
     http = get_http()
     try:
@@ -428,11 +507,20 @@ def setup_check(
                 max_retries=0,
             )
         else:
-            url = str(getattr(settings, service_by_id(service_id)["url"])).rstrip("/")
-            key = str(getattr(settings, service_by_id(service_id)["keys"][0]) or "")
+            url = str(getattr(settings, service["url"])).rstrip("/")
+            key = str(getattr(settings, service["keys"][0]) or "")
             if not key:
-                return CheckResult(ok=False, message="Ключ не задан")
-            path = "/api/v3/system/status" if service_id in ("radarr", "sonarr") else "/api/v1/status"
+                return CheckResult(
+                    ok=False,
+                    kind="config",
+                    message="Ключ не задан",
+                    hint=_HINTS["config"],
+                )
+            path = (
+                "/api/v3/system/status"
+                if service_id in ("radarr", "sonarr")
+                else "/api/v1/status"
+            )
             if service_id == "prowlarr":
                 path = "/api/v1/system/status"
             http.get_json(
@@ -443,9 +531,14 @@ def setup_check(
                 max_retries=0,
             )
     except UpstreamError as exc:
-        return CheckResult(ok=False, message=exc.message)
+        kind, hint = _classify(exc)
+        return CheckResult(
+            ok=False, message=exc.message, kind=kind, status=exc.status, hint=hint
+        )
     except Exception as exc:  # noqa: BLE001 — проверка не должна падать 500
-        return CheckResult(ok=False, message=str(exc))
+        return CheckResult(
+            ok=False, message=str(exc), kind="unknown", hint=_HINTS["unknown"]
+        )
     return CheckResult(ok=True, message="Сервис ответил")
 
 
