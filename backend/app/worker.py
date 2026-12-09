@@ -290,6 +290,11 @@ def start_worker():
 
         apply_cached()
 
+    def upgrade_search() -> None:
+        from .services.upgrade_search import run
+
+        run()
+
     def service_checks() -> None:
         from .services.service_checks import run
 
@@ -452,6 +457,18 @@ def start_worker():
         "interval",
         minutes=15,
         id="auto_search_apply",
+        max_instances=1,
+    )
+    # Апгрейды (1080p → 4K у фильмов, 720p → 1080p у сериалов) ищем ночью:
+    # проход идёт в индексаторы с паузой, днём это мешало бы обычным поискам
+    # и другим проходам.
+    scheduler.add_job(
+        upgrade_search,
+        "cron",
+        hour=4,
+        minute=10,
+        timezone="Europe/Moscow",
+        id="upgrade_search",
         max_instances=1,
     )
     scheduler.add_job(

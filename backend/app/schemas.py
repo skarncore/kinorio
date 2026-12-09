@@ -478,6 +478,8 @@ class SeriesFollowOut(BaseModel):
     title: str = ""
     year: int | None = None
     quality: str = "1080p"
+    library_quality: str | None = None
+    upgrade: bool = False
     follow: bool = True
     sonarr_id: int | None = None
     seasons: list[dict[str, Any]] = Field(default_factory=list)
@@ -551,6 +553,8 @@ class SeriesSeasonsOut(BaseModel):
     tmdb_id: int
     follow: bool = True
     quality: str = "1080p"
+    library_quality: str | None = None
+    upgrade: bool = False
     seasons: list[SeriesSeasonOut] = Field(default_factory=list)
     totals: SeriesTotalsOut = Field(default_factory=SeriesTotalsOut)
     queue: SeriesQueueOut = Field(default_factory=SeriesQueueOut)

@@ -73,6 +73,11 @@ public class MainActivity extends Activity {
     // origin страницы, открытой в WebView: JS-мост работает только на нашем
     // сервере и не достаётся Jellyfin или чужой странице по ссылке
     private volatile String pageOrigin;
+    // Страницы, которым разрешено жить в этом WebView: карточка Jellyfin
+    // из диалога плеера (D-085). Ссылки на чужие хосты по-прежнему уходят
+    // в системный браузер, мост на этих страницах не работает.
+    private final java.util.Set<String> internalOrigins =
+            java.util.concurrent.ConcurrentHashMap.newKeySet();
     // Экран-заглушка, если сервер недоступен: белый экран WebView лечится
     // только перезапуском приложения, поэтому показываем понятное сообщение
     // и кнопку «Обновить».
@@ -380,6 +385,36 @@ public class MainActivity extends Activity {
             return true;
         }
 
+        /**
+         * Открыть страницу внутри WebView, а не в системном браузере:
+         * карточка Jellyfin из диалога плеера (D-085). Хост запоминается,
+         * поэтому переходы внутри Jellyfin остаются в приложении.
+         */
+        @android.webkit.JavascriptInterface
+        public boolean openInside(final String url) {
+            if (url == null || !ownPage()) {
+                return false;
+            }
+            String lower = url.toLowerCase();
+            if (!lower.startsWith("http://") && !lower.startsWith("https://")) {
+                return false;
+            }
+            final String origin = originOf(url);
+            if (origin == null) {
+                return false;
+            }
+            runOnUiThread(new Runnable() {
+                @Override
+                public void run() {
+                    internalOrigins.add(origin);
+                    if (webView != null) {
+                        webView.loadUrl(url);
+                    }
+                }
+            });
+            return true;
+        }
+
         /** Внешняя ссылка (IMDb/Instagram/Wikidata) — в системный браузер. */
         @android.webkit.JavascriptInterface
         public boolean openExternal(final String url) {
@@ -597,6 +632,13 @@ public class MainActivity extends Activity {
         }
         String own = originOf(prefs().getString(KEY_URL, ""));
         String target = originOf(url);
+        if (target != null) {
+            for (String known : internalOrigins) {
+                if (known.equalsIgnoreCase(target)) {
+                    return false;
+                }
+            }
+        }
         return own == null || target == null || !own.equalsIgnoreCase(target);
     }
 

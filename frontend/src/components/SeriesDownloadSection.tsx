@@ -220,7 +220,12 @@ export default function SeriesDownloadSection({
 
       {follow && !expanded ? (
         <p className="series-summary">
-          {view?.quality ?? follow.quality} · {summary}
+          {view?.quality ?? follow.quality}
+          {(view?.upgrade ?? follow.upgrade) &&
+          (view?.library_quality ?? follow.library_quality)
+            ? ` · в медиатеке ${view?.library_quality ?? follow.library_quality}`
+            : ""}{" "}
+          · {summary}
         </p>
       ) : (
         <>

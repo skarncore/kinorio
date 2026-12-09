@@ -38,6 +38,9 @@ CinePick не заменяет Jellyfin, Radarr, Sonarr или Prowlarr. Он с
   Wikidata и русской Википедии.
 - **Качество и озвучка.** Профили Radarr/Sonarr, приоритеты студий,
   дубляж/MVO/DVO/AVO, 5.1 и lossless.
+- **Апгрейд до 4K.** Если 4K-заявка получила 1080p, раз в сутки ночью
+  CinePick ищет 4K: не больше 20 фильмов за проход, с паузой между
+  поисками и только релизы с русской озвучкой.
 - **Установка под ключ.** `install.sh` и `install.ps1` поднимают стек,
   генерируют `.env`, получают API-ключи Prowlarr/Radarr/Sonarr; мастер
   первого запуска проверяет сервисы и настраивает Jellyfin.
@@ -196,8 +199,8 @@ cd frontend && npm ci && npm test && npm run build
 
 | Приложение | Источник | Сейчас |
 |---|---|---|
-| Server/Web | `VERSION` | `1.24.0` |
-| Android TV | `android/cinepick-tv/version` | `1.0.105` |
+| Server/Web | `VERSION` | `1.27.1` |
+| Android TV | `android/cinepick-tv/version` | `1.0.107` |
 
 ## Сторонние сервисы
 

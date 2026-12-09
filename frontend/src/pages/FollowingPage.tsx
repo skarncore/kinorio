@@ -69,8 +69,11 @@ export default function FollowingPage() {
           <div key={item.tmdb_id} className="following-card">
             <strong>{item.title}</strong>
             <span className="muted">
-              {item.year ?? ""} · {item.quality === "4k" ? "4K" : item.quality} ·{" "}
-              {item.follow ? "слежу за новыми" : "слежение выключено"}
+              {item.year ?? ""} · {item.quality === "4k" ? "4K" : item.quality}
+              {item.upgrade && item.library_quality
+                ? ` · в медиатеке ${item.library_quality}`
+                : ""}{" "}
+              · {item.follow ? "слежу за новыми" : "слежение выключено"}
             </span>
             <span className="muted">
               {item.seasons.length

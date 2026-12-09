@@ -96,3 +96,52 @@ def test_jellyfin_quick_connect_link(client, monkeypatch):
     assert service.json()["configured"] is True
     assert service.json()["key_set"] is True
     assert "jellyfin-user-token" not in str(service.json())
+
+
+def test_jellyfin_quick_connect_approve(client, monkeypatch):
+    from app.config import get_settings
+    from app.routers import pairing as pairing_router
+
+    settings = get_settings()
+    monkeypatch.setattr(settings, "jellyfin_url", "http://192.0.2.60:8096")
+    monkeypatch.setattr(settings, "jellyfin_user_token", "")
+
+    status = client.get("/api/pair/jellyfin/status")
+    assert status.status_code == 200
+    assert status.json()["linked"] is False
+
+    # Без привязанного пользователя подтверждать код нечем.
+    blocked = client.post("/api/pair/jellyfin/approve", json={"code": "123456"})
+    assert blocked.status_code == 409
+
+    monkeypatch.setattr(settings, "jellyfin_user_token", "jellyfin-user-token")
+    monkeypatch.setattr(
+        pairing_router.jellyfin_setup,
+        "quick_connect_user_name",
+        lambda url, token: "family",
+    )
+    status = client.get("/api/pair/jellyfin/status")
+    assert status.status_code == 200
+    assert status.json() == {"linked": True, "user_name": "family"}
+
+    # Не шесть цифр — отказ до вызова Jellyfin.
+    bad = client.post("/api/pair/jellyfin/approve", json={"code": "12ab"})
+    assert bad.status_code == 400
+
+    calls: list[str] = []
+
+    def authorize(url, token, code):
+        calls.append(code)
+        return code == "123456"
+
+    monkeypatch.setattr(
+        pairing_router.jellyfin_setup, "quick_connect_authorize", authorize
+    )
+    ok = client.post("/api/pair/jellyfin/approve", json={"code": "123 456"})
+    assert ok.status_code == 200
+    assert ok.json()["ok"] is True
+    assert calls == ["123456"]
+
+    # Код не найден или истёк: Jellyfin вернул false.
+    expired = client.post("/api/pair/jellyfin/approve", json={"code": "000000"})
+    assert expired.status_code == 400

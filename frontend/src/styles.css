@@ -3239,6 +3239,20 @@ button.person-relation-card {
   text-align: center;
 }
 
+.pairing-approve {
+  display: flex;
+  gap: 10px;
+  align-items: center;
+}
+
+.pairing-approve .input {
+  max-width: 170px;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 1.2rem;
+  letter-spacing: 0.3em;
+  text-align: center;
+}
+
 .pairing-device {
   display: grid;
   gap: 4px;

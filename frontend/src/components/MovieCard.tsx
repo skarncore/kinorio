@@ -1,5 +1,9 @@
 import type { Card } from "../types";
-import { nativeItemPlaybackAvailable, playOrOpenJellyfin } from "../nativePlayer";
+import {
+  nativeItemPlaybackAvailable,
+  openJellyfinCard,
+  playOrOpenJellyfin,
+} from "../nativePlayer";
 import { askPlaybackChoice } from "../playbackChoice";
 import { cardPoster } from "../poster";
 import StatusBadge from "./StatusBadge";
@@ -102,7 +106,7 @@ export default function MovieCard({
                 onClick={() =>
                   askPlaybackChoice(card.title, (choice) => {
                     if (choice === "jellyfin") {
-                      window.location.assign(card.jellyfin_url as string);
+                      openJellyfinCard(card.jellyfin_url as string);
                       return;
                     }
                     playOrOpenJellyfin(

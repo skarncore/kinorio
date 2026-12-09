@@ -25,6 +25,11 @@ export default function TvSection() {
   const [quickUser, setQuickUser] = useState<string | null>(null);
   const [quickBusy, setQuickBusy] = useState(false);
   const [quickError, setQuickError] = useState<string | null>(null);
+  const [quickChecked, setQuickChecked] = useState(false);
+  const [approveCode, setApproveCode] = useState("");
+  const [approveBusy, setApproveBusy] = useState(false);
+  const [approveMessage, setApproveMessage] = useState<string | null>(null);
+  const [approveError, setApproveError] = useState<string | null>(null);
   const pollRef = useRef<number | null>(null);
 
   const stopPolling = () => {
@@ -47,6 +52,19 @@ export default function TvSection() {
 
   useEffect(() => {
     load();
+  }, []);
+
+  useEffect(() => {
+    api
+      .jellyfinLinkStatus()
+      .then((status) => {
+        if (status.linked) {
+          setQuickStatus("ok");
+          setQuickUser(status.user_name);
+        }
+      })
+      .catch(() => null)
+      .finally(() => setQuickChecked(true));
   }, []);
 
   const startQuickConnect = async () => {
@@ -80,6 +98,25 @@ export default function TvSection() {
       );
     } finally {
       setQuickBusy(false);
+    }
+  };
+
+  const approveQuickConnect = async () => {
+    setApproveBusy(true);
+    setApproveError(null);
+    setApproveMessage(null);
+    try {
+      await api.approveJellyfinQuickConnect(approveCode);
+      setApproveCode("");
+      setApproveMessage(
+        "Код подтверждён — Jellyfin на устройстве войдёт в аккаунт сам.",
+      );
+    } catch (err) {
+      setApproveError(
+        err instanceof Error ? err.message : "Не удалось подтвердить код",
+      );
+    } finally {
+      setApproveBusy(false);
     }
   };
 
@@ -222,6 +259,51 @@ export default function TvSection() {
                 : "Привязать Jellyfin"}
           </button>
         </div>
+      </div>
+
+      <div className="settings-row">
+        <div className="settings-head">
+          <strong>Вход в Jellyfin на новом устройстве</strong>
+        </div>
+        <p className="muted">
+          Jellyfin на телевизоре показывает код на экране входа Quick Connect.
+          Введите его здесь — войдём в аккаунт без пароля Jellyfin.
+        </p>
+        {quickChecked && quickStatus !== "ok" ? (
+          <p className="hint">
+            Сначала привяжите Jellyfin к CinePick — блоком выше.
+          </p>
+        ) : (
+          <div className="pairing-approve">
+            <input
+              className="input"
+              inputMode="numeric"
+              autoComplete="one-time-code"
+              maxLength={6}
+              placeholder="000000"
+              aria-label="Код Jellyfin"
+              value={approveCode}
+              onChange={(event) => {
+                setApproveCode(
+                  event.target.value.replace(/\D/g, "").slice(0, 6),
+                );
+                setApproveError(null);
+                setApproveMessage(null);
+              }}
+              disabled={approveBusy || !quickChecked}
+            />
+            <button
+              className="btn btn-primary"
+              type="button"
+              onClick={() => void approveQuickConnect()}
+              disabled={approveBusy || approveCode.length !== 6}
+            >
+              {approveBusy ? "Подтверждаем…" : "Подтвердить код"}
+            </button>
+          </div>
+        )}
+        {approveMessage && <p className="hint">{approveMessage}</p>}
+        {approveError && <p className="form-error">{approveError}</p>}
       </div>
 
       <div className="settings-row">

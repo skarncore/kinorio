@@ -163,3 +163,62 @@ def test_season_monitor_toggle(client, db):
     states = {item["season"]: item["state"] for item in disabled["seasons"]}
     assert states[1] == "deleted"
     assert states[2] == "selected"
+
+
+def test_follow_reports_library_quality_and_upgrade(client, db, monkeypatch):
+    from app.services import series as service
+
+    class FakeJellyfin:
+        def library(self) -> dict:
+            return {555: {"quality": "720p"}}
+
+    monkeypatch.setattr(service, "jellyfin", lambda: FakeJellyfin())
+    _title(db)
+    payload = client.post(
+        "/api/series/555/request",
+        json={"seasons": [1], "quality": "1080p", "follow": True},
+    ).json()
+    assert payload["library_quality"] == "720p"
+    assert payload["upgrade"] is True
+
+    follows = client.get("/api/series/follows").json()
+    assert follows[0]["library_quality"] == "720p"
+    assert follows[0]["upgrade"] is True
+
+    view = client.get("/api/series/555/seasons").json()
+    assert view["library_quality"] == "720p"
+    assert view["upgrade"] is True
+
+
+def test_follow_matching_library_has_no_upgrade(client, db, monkeypatch):
+    from app.services import series as service
+
+    class FakeJellyfin:
+        def library(self) -> dict:
+            return {555: {"quality": "1080p"}}
+
+    monkeypatch.setattr(service, "jellyfin", lambda: FakeJellyfin())
+    _title(db)
+    payload = client.post(
+        "/api/series/555/request",
+        json={"seasons": [1], "quality": "1080p", "follow": True},
+    ).json()
+    assert payload["library_quality"] == "1080p"
+    assert payload["upgrade"] is False
+
+
+def test_follow_without_library_entry_has_no_upgrade(client, db, monkeypatch):
+    from app.services import series as service
+
+    class FakeJellyfin:
+        def library(self) -> dict:
+            return {}
+
+    monkeypatch.setattr(service, "jellyfin", lambda: FakeJellyfin())
+    _title(db)
+    payload = client.post(
+        "/api/series/555/request",
+        json={"seasons": [1], "quality": "1080p", "follow": True},
+    ).json()
+    assert payload["library_quality"] is None
+    assert payload["upgrade"] is False

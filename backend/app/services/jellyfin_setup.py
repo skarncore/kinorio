@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from typing import Any
+from urllib.parse import quote
 
 from ..http import UpstreamError, get_http
 
@@ -156,6 +157,34 @@ def quick_connect_start(url: str) -> dict[str, str]:
     if not isinstance(data, dict) or not data.get("Secret") or not data.get("Code"):
         raise UpstreamError("jellyfin", "Quick Connect не вернул код")
     return {"secret": str(data["Secret"]), "code": str(data["Code"])}
+
+
+def _user_headers(token: str) -> dict[str, str]:
+    # Jellyfin 12.x не принимает X-Emby-Token; MediaBrowser работает на 10–12.
+    return {"Authorization": f'MediaBrowser Token="{token}"'}
+
+
+def quick_connect_authorize(url: str, token: str, code: str) -> bool:
+    """Подтвердить код Quick Connect от имени пользователя Jellyfin."""
+    data = _request(
+        url,
+        "POST",
+        f"/QuickConnect/Authorize?code={quote(str(code), safe='')}",
+        headers=_user_headers(token),
+    )
+    return bool(data)
+
+
+def quick_connect_user_name(url: str, token: str) -> str | None:
+    """Имя пользователя, которому принадлежит сохранённый токен Jellyfin."""
+    try:
+        data = _request(url, "GET", "/Users/Me", headers=_user_headers(token))
+    except UpstreamError:
+        return None
+    if isinstance(data, dict):
+        name = str(data.get("Name") or "").strip()
+        return name or None
+    return None
 
 
 def quick_connect_poll(url: str, secret: str) -> dict[str, Any]:
