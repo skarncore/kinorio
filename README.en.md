@@ -38,6 +38,9 @@ by TMDb.
   Wikidata and Russian Wikipedia.
 - **Quality and dubbing.** Radarr/Sonarr profiles, studio priorities,
   dub/MVO/DVO/AVO, 5.1 and lossless.
+- **4K upgrades.** When a 4K request lands on 1080p, CinePick looks for a 4K
+  release once a night: at most 20 movies per pass, paced between searches,
+  Russian audio only.
 - **One-command install.** `install.sh` and `install.ps1` bring up the stack,
   generate `.env` and fetch Prowlarr/Radarr/Sonarr API keys; the first-run
   wizard checks services and helps set up Jellyfin.
@@ -196,8 +199,8 @@ The public repository is a snapshot. Issue/PR rules and security:
 
 | App | Source | Current |
 |---|---|---|
-| Server/Web | `VERSION` | `1.24.0` |
-| Android TV | `android/cinepick-tv/version` | `1.0.105` |
+| Server/Web | `VERSION` | `1.27.1` |
+| Android TV | `android/cinepick-tv/version` | `1.0.107` |
 
 ## Third-party services
 

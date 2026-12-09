@@ -56,6 +56,19 @@ class QuickConnectPollOut(BaseModel):
     user_name: str | None = None
 
 
+class JellyfinLinkStatusOut(BaseModel):
+    linked: bool
+    user_name: str | None = None
+
+
+class QuickConnectApproveIn(BaseModel):
+    code: str
+
+
+class QuickConnectApproveOut(BaseModel):
+    ok: bool
+
+
 class DeviceOut(BaseModel):
     id: str
     name: str
@@ -219,6 +232,56 @@ def poll_jellyfin_quick_connect(
         user_id=result.get("user_id") or None,
         user_name=result.get("user_name") or None,
     )
+
+
+@router.get("/jellyfin/status", response_model=JellyfinLinkStatusOut)
+def jellyfin_link_status(request: Request) -> JellyfinLinkStatusOut:
+    _require_management(request)
+    token = (get_settings().jellyfin_user_token or "").strip()
+    if not token:
+        return JellyfinLinkStatusOut(linked=False)
+    return JellyfinLinkStatusOut(
+        linked=True,
+        user_name=jellyfin_setup.quick_connect_user_name(_jellyfin_url(), token),
+    )
+
+
+@router.post("/jellyfin/approve", response_model=QuickConnectApproveOut)
+def approve_jellyfin_quick_connect(
+    payload: QuickConnectApproveIn, request: Request
+) -> QuickConnectApproveOut:
+    """Подтвердить код, который Jellyfin показывает на новом устройстве."""
+    _require_management(request)
+    code = "".join(ch for ch in payload.code if ch.isdigit())
+    if len(code) != 6:
+        raise HTTPException(status_code=400, detail="Код Jellyfin состоит из 6 цифр")
+    token = (get_settings().jellyfin_user_token or "").strip()
+    if not token:
+        raise HTTPException(
+            status_code=409,
+            detail="Сначала привяжите Jellyfin через Quick Connect",
+        )
+    try:
+        ok = jellyfin_setup.quick_connect_authorize(_jellyfin_url(), token, code)
+    except Exception as exc:  # noqa: BLE001
+        status = getattr(exc, "status", None)
+        if status in (400, 404):
+            raise HTTPException(
+                status_code=400,
+                detail="Код не найден или уже истёк — обновите его на телевизоре",
+            ) from exc
+        if status in (401, 403):
+            raise HTTPException(
+                status_code=409,
+                detail="Привязка Jellyfin недействительна — привяжите заново",
+            ) from exc
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    if not ok:
+        raise HTTPException(
+            status_code=400,
+            detail="Код не найден или уже истёк — обновите его на телевизоре",
+        )
+    return QuickConnectApproveOut(ok=True)
 
 
 @router.get("/devices", response_model=list[DeviceOut])

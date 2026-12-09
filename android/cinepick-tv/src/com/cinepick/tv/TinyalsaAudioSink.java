@@ -434,7 +434,10 @@ final class TinyalsaAudioSink implements AudioSink {
             // AudioTrack может успешно создать трек, а упасть на первом
             // буфере (X96: AC-3 «создался», запись не идёт). Тогда
             // переключаемся на tinyalsa и повторяем тот же буфер.
-            ByteBuffer copy = buffer.duplicate();
+            // duplicate() создаёт буфер с BIG_ENDIAN: DefaultAudioSink
+            // проверяет порядок байт и падает на первом же буфере
+            // (IllegalArgumentException, «Unexpected runtime error»).
+            ByteBuffer copy = buffer.duplicate().order(buffer.order());
             try {
                 return delegate.handleBuffer(
                         copy, presentationTimeUs, encodedAccessUnitCount);

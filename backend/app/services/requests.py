@@ -11,6 +11,7 @@ from ..cache import cache, make_key
 from ..config import get_settings
 from ..http import UpstreamError
 from ..models import Event, MediaRequest, PackDownload, Title
+from ..quality import meets_quality
 from ..schemas import RequestOut, RequestPlan
 from ..utils import utcnow
 from . import downloads
@@ -469,7 +470,14 @@ def _remote_status(request: MediaRequest, title: Title) -> str:
             series_id = int(str(request.external_id))
         except (TypeError, ValueError):
             return "requested"
-        return sonarr().status(series_id)
+        status = sonarr().status(series_id)
+        if status == "available" and not meets_quality(
+            request.quality, _library_quality(title)
+        ):
+            # Сериал скачан целиком, но файлы ниже запрошенного качества:
+            # как и у фильмов, это ещё не выполненная заявка.
+            return "upgrading"
+        return status
     return "requested"
 
 

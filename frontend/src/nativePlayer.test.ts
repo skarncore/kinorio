@@ -4,6 +4,8 @@ import {
   nativeItemPlaybackAvailable,
   nativeMimeFor,
   nativePlaybackAvailable,
+  openInsideApp,
+  openJellyfinCard,
   playJellyfinItem,
   playNative,
   playOrOpenJellyfin,
@@ -39,5 +41,33 @@ describe("nativePlayer", () => {
     expect(playJellyfinItem({ itemId: "jf-1", title: "Фильм" })).toBe(false);
     // и не пытается ничего открыть, если запасной ссылки нет
     playOrOpenJellyfin("jf-1", "Фильм", null);
+  });
+});
+
+describe("openInsideApp / openJellyfinCard", () => {
+  it("без моста не открывает страницу внутри приложения", () => {
+    expect(openInsideApp("http://jellyfin/web/index.html")).toBe(false);
+    expect(() => openJellyfinCard("http://jellyfin/web/index.html")).not.toThrow();
+  });
+
+  it("с мостом открывает карточку в WebView, а не в браузере", () => {
+    const calls: string[] = [];
+    const scope = globalThis as unknown as {
+      window?: { CinePickNative?: { openInside?: (url: string) => boolean } };
+    };
+    scope.window = {
+      CinePickNative: {
+        openInside: (url: string) => {
+          calls.push(url);
+          return true;
+        },
+      },
+    };
+    try {
+      openJellyfinCard("http://jellyfin/web/index.html#/details?id=1");
+      expect(calls).toEqual(["http://jellyfin/web/index.html#/details?id=1"]);
+    } finally {
+      delete scope.window;
+    }
   });
 });

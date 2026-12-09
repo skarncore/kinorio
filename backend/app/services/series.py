@@ -17,6 +17,7 @@ from ..cache import cache, make_key
 from ..config import get_settings
 from ..http import UpstreamError
 from ..models import SeriesFollow, Title
+from ..quality import meets_quality
 from ..utils import utcnow
 from .jellyfin import jellyfin
 from .library import sync_title
@@ -28,7 +29,7 @@ log = logging.getLogger(__name__)
 QUALITIES = ("720p", "1080p", "4k")
 
 
-def _profile_id(quality: str) -> int:
+def profile_id(quality: str) -> int:
     settings = get_settings()
     if quality == "720p":
         return int(
@@ -41,15 +42,28 @@ def _profile_id(quality: str) -> int:
 
 
 def _view(row: SeriesFollow) -> dict[str, Any]:
+    actual = library_quality(row.tmdb_id)
     return {
         "tmdb_id": row.tmdb_id,
         "title": row.title,
         "year": row.year,
         "quality": row.quality,
+        "library_quality": actual,
+        "upgrade": bool(actual) and not meets_quality(row.quality, actual),
         "follow": row.follow,
         "sonarr_id": row.sonarr_id,
         "seasons": list(row.seasons_json or []),
     }
+
+
+def library_quality(tmdb_id: int) -> str | None:
+    """Фактическое качество сериала в медиатеке (Jellyfin, по высоте кадра)."""
+    try:
+        item = jellyfin().library().get(int(tmdb_id)) or {}
+    except Exception:
+        log.warning("jellyfin library lookup failed for series %s", tmdb_id, exc_info=True)
+        return None
+    return str(item.get("quality") or "") or None
 
 
 def _row(db: Session, user_id: str, tmdb_id: int) -> SeriesFollow | None:
@@ -151,7 +165,7 @@ def request_series(
                     "title": title.title,
                     "year": title.year,
                 },
-                quality_profile_id=_profile_id(quality),
+                quality_profile_id=profile_id(quality),
                 seasons=selected or None,
                 monitor=monitor_mode,
                 # стартовый поиск при добавлении: RSS видит только свежие
@@ -163,6 +177,11 @@ def request_series(
         if sonarr_id:
             detail = client.series_detail(sonarr_id)
             if isinstance(detail, dict):
+                wanted_profile = profile_id(quality)
+                if wanted_profile and int(detail.get("qualityProfileId") or 0) != wanted_profile:
+                    # повторный запрос с другим качеством должен менять профиль,
+                    # иначе Sonarr ищет по старому потолку
+                    detail["qualityProfileId"] = wanted_profile
                 detail["monitored"] = True
                 for season in detail.get("seasons") or []:
                     number = int(season.get("seasonNumber") or 0)
@@ -308,7 +327,7 @@ def download_episode(
                     "title": title.title,
                     "year": title.year,
                 },
-                quality_profile_id=_profile_id(quality),
+                quality_profile_id=profile_id(quality),
                 seasons=None,
                 monitor="none",
                 search=False,
@@ -590,6 +609,7 @@ def _queue_stats(sonarr_id: int | None) -> dict[str, Any]:
 
 
 def _finish_view(row: SeriesFollow, seasons: list[dict[str, Any]]) -> dict[str, Any]:
+    actual = library_quality(row.tmdb_id)
     ordered = sorted(seasons, key=lambda item: int(item.get("season") or 0))
     # прогресс считаем по сезонам, за которыми следим
     tracked = [item for item in ordered if item.get("monitored")] or ordered
@@ -609,6 +629,8 @@ def _finish_view(row: SeriesFollow, seasons: list[dict[str, Any]]) -> dict[str, 
         "tmdb_id": row.tmdb_id,
         "follow": row.follow,
         "quality": row.quality,
+        "library_quality": actual,
+        "upgrade": bool(actual) and not meets_quality(row.quality, actual),
         "seasons": ordered,
         "totals": {
             "episodes": episodes_total,

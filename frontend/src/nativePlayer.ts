@@ -20,6 +20,7 @@ interface CinePickNativeBridge {
     title: string,
     fallbackUrl: string,
   ) => boolean;
+  openInside?: (url: string) => boolean;
 }
 
 function bridge(): CinePickNativeBridge | undefined {
@@ -89,6 +90,26 @@ export function playJellyfinItem(request: JellyfinPlayback): boolean {
   } catch {
     return false;
   }
+}
+
+/** Открыть страницу внутри WebView приложения (карточка Jellyfin). */
+export function openInsideApp(url: string): boolean {
+  const open = bridge()?.openInside;
+  if (typeof open !== "function") return false;
+  try {
+    return open(url);
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Выбор «Jellyfin» в диалоге плеера (D-085): в APK — та же WebView,
+ * в браузере — та же вкладка. Раньше APK уходил в системный браузер.
+ */
+export function openJellyfinCard(url: string): void {
+  if (openInsideApp(url)) return;
+  if (typeof window !== "undefined") window.location.assign(url);
 }
 
 /** Запуск с фолбэком: не вышло — открываем карточку Jellyfin в WebView. */

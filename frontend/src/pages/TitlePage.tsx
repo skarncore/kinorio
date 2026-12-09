@@ -11,6 +11,7 @@ import SeriesStatus from "../components/SeriesStatus";
 import { audioLabel } from "../audio";
 import {
   nativeItemPlaybackAvailable,
+  openJellyfinCard,
   playOrOpenJellyfin,
 } from "../nativePlayer";
 import { askPlaybackChoice } from "../playbackChoice";
@@ -321,6 +322,11 @@ export default function TitlePage({ onDetailLoaded }: TitlePageProps = {}) {
     : null;
 
   const libraryQuality = displayed?.library_quality ?? null;
+  const seriesUpgrade = Boolean(seriesView?.upgrade ?? seriesFollow?.upgrade);
+  const upgradeTarget =
+    request?.quality ?? seriesView?.quality ?? seriesFollow?.quality ?? quality;
+  const upgradeLibrary =
+    libraryQuality ?? seriesView?.library_quality ?? seriesFollow?.library_quality ?? null;
   const upgradeSelected = isQualityUpgrade(quality, libraryQuality);
   const inLibrary = Boolean(libraryQuality);
 
@@ -621,21 +627,21 @@ export default function TitlePage({ onDetailLoaded }: TitlePageProps = {}) {
             {displayed.media_type === "tv" && !!headerEpisodes && (
               <span>{plural(headerEpisodes, "серия", "серии", "серий")}</span>
             )}
-            {request?.status === "upgrading" ? (
+            {request?.status === "upgrading" || seriesUpgrade ? (
               <span className="badge badge-library_low_quality">
-                {displayed.library_quality
-                  ? `${displayed.library_quality} · `
-                  : ""}
-                ищем {request.quality === "4k" ? "4K" : request.quality}
+                {upgradeLibrary ? `${upgradeLibrary} · ` : ""}
+                ищем {upgradeTarget === "4k" ? "4K" : upgradeTarget}
               </span>
             ) : request?.download?.paused ? (
               <span className="badge badge-downloading">На паузе</span>
             ) : (
               <StatusBadge status={displayed.status} warning={displayed.warning} />
             )}
-            {displayed.library_quality && request?.status !== "upgrading" && (
-              <span className="badge badge-quality">{displayed.library_quality}</span>
-            )}
+            {displayed.library_quality &&
+              !seriesUpgrade &&
+              request?.status !== "upgrading" && (
+                <span className="badge badge-quality">{displayed.library_quality}</span>
+              )}
             {displayed.audio_tracks?.slice(0, 3).map((track, index) => (
               <span className="badge badge-lang" key={`${track.language}-${index}`}>
                 {audioLabel(track)}
@@ -815,7 +821,7 @@ export default function TitlePage({ onDetailLoaded }: TitlePageProps = {}) {
                     onClick={() =>
                       askPlaybackChoice(displayed.title, (choice) => {
                         if (choice === "jellyfin") {
-                          window.location.assign(displayed.jellyfin_url as string);
+                          openJellyfinCard(displayed.jellyfin_url as string);
                           return;
                         }
                         playOrOpenJellyfin(

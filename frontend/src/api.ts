@@ -793,6 +793,15 @@ export const api = {
       `/api/pair/jellyfin/poll?secret=${encodeURIComponent(secret)}`,
     ),
 
+  jellyfinLinkStatus: () =>
+    request<import("./types").JellyfinLinkStatus>("/api/pair/jellyfin/status"),
+
+  approveJellyfinQuickConnect: (code: string) =>
+    request<import("./types").QuickConnectApprove>("/api/pair/jellyfin/approve", {
+      method: "POST",
+      body: JSON.stringify({ code }),
+    }),
+
   pairedDevices: () =>
     request<import("./types").PairedDevice[]>("/api/pair/devices"),
 

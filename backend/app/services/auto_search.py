@@ -147,8 +147,14 @@ def _grab_best(
     label: str,
     require_russian: bool = True,
     min_resolution: int = 1080,
+    broad_fallback: bool = True,
 ) -> None:
-    """Взять конкретный релиз, иначе — штатный широкий поиск."""
+    """Взять конкретный релиз, иначе — штатный широкий поиск.
+
+    `broad_fallback=False` — второй поиск в Radarr не запускать: ночной
+    проход апгрейдов уже получил выдачу индексаторов, и повторный запрос
+    удвоил бы нагрузку.
+    """
     try:
         releases = client.search_releases(movie_id)
     except Exception:
@@ -192,6 +198,8 @@ def _grab_best(
                 _attempt + 1,
                 exc_info=True,
             )
+    if not broad_fallback:
+        return
     try:
         client.search_movie(movie_id)
         log.info("auto search → radarr: %s (кандидатов нет, широкий поиск)", label)

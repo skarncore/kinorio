@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { api } from "../../api";
 import type {
   IndexerDiagnosticEvent,
@@ -224,6 +224,14 @@ export default function IndexerManager() {
     null,
   );
   const [confirmDelete, setConfirmDelete] = useState<number | null>(null);
+  const rootRef = useRef<HTMLElement | null>(null);
+
+  // Форма заменяет длинный список и страница резко укорачивается; без этого
+  // браузер оставляет прокрутку за пределами контента — виден пустой фон.
+  useEffect(() => {
+    if (mode === "list") return;
+    rootRef.current?.scrollIntoView({ block: "start" });
+  }, [mode, detail, editing]);
 
   const load = async () => {
     setLoading(true);
@@ -311,7 +319,6 @@ export default function IndexerManager() {
       }
     } catch (err) {
       setFormError(err instanceof Error ? err.message : "Индексатор недоступен");
-      setMode("list");
     }
   };
 
@@ -557,13 +564,21 @@ export default function IndexerManager() {
 
   if (mode !== "list") {
     return (
-      <section className="title-section">
+      <section className="title-section" ref={rootRef} style={{ scrollMarginTop: 90 }}>
         <div className="settings-head">
           <h2>{mode === "add" ? "Добавить индексатор" : "Изменить индексатор"}</h2>
           <button className="btn btn-ghost" type="button" onClick={resetForm}>
             Назад к списку
           </button>
         </div>
+
+        {formError && <p className="form-error">{formError}</p>}
+
+        {mode === "edit" && !editing && !formError && (
+          <div className="page-center">
+            <div className="spinner" />
+          </div>
+        )}
 
         {mode === "add" && !detail && (
           <>
@@ -725,7 +740,6 @@ export default function IndexerManager() {
               )}
             </div>
 
-            {formError && <p className="form-error">{formError}</p>}
             {testResult && (
               <p className={testResult.ok ? "form-warning" : "form-error"}>
                 {testResult.ok

@@ -600,3 +600,45 @@ def test_notification_label_from_episode_id(db, monkeypatch):
     assert any("СЕЗОН 1 (2022) · 8 файлов" in text for text in texts)
     # каждая серия запрошена ровно один раз
     assert sorted(fake.calls) == list(range(101, 109))
+
+
+def test_complete_ignores_specials():
+    from app.services.sonarr import is_complete, season_progress
+
+    item = {
+        "seasons": [
+            {
+                "seasonNumber": 0,
+                "statistics": {"episodeFileCount": 0, "totalEpisodeCount": 3},
+            },
+            {
+                "seasonNumber": 1,
+                "statistics": {"episodeFileCount": 6, "totalEpisodeCount": 6},
+            },
+        ],
+        "statistics": {"percentOfEpisodes": 66.7},
+    }
+    assert season_progress(item) == (6, 6)
+    assert is_complete(item) is True
+
+
+def test_complete_waits_for_missing_regular_episode():
+    from app.services.sonarr import is_complete
+
+    item = {
+        "seasons": [
+            {
+                "seasonNumber": 1,
+                "statistics": {"episodeFileCount": 5, "totalEpisodeCount": 6},
+            }
+        ],
+        "statistics": {"percentOfEpisodes": 83.3},
+    }
+    assert is_complete(item) is False
+
+
+def test_complete_falls_back_to_percent_without_seasons():
+    from app.services.sonarr import is_complete
+
+    assert is_complete({"statistics": {"percentOfEpisodes": 100}}) is True
+    assert is_complete({"statistics": {"percentOfEpisodes": 50}}) is False

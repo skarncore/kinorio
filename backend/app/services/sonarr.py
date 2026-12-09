@@ -11,6 +11,32 @@ from .base import cached_call, download_id_key, indexer_from_history, memoized
 log = logging.getLogger(__name__)
 
 
+def season_progress(item: dict[str, Any]) -> tuple[int, int]:
+    """(файлов, всего серий) по обычным сезонам, без спецвыпусков.
+
+    `statistics.percentOfEpisodes` включает сезон 0, поэтому сериал со
+    спецвыпусками не доходит до 100% и статус `available` не наступает.
+    """
+    files = 0
+    total = 0
+    for season in item.get("seasons") or []:
+        if int(season.get("seasonNumber") or 0) <= 0:
+            continue
+        stats = season.get("statistics") or {}
+        files += int(stats.get("episodeFileCount") or 0)
+        total += int(stats.get("totalEpisodeCount") or 0)
+    return files, total
+
+
+def is_complete(item: dict[str, Any]) -> bool:
+    """Все обычные серии на месте (спецвыпуски не мешают)."""
+    files, total = season_progress(item)
+    if total:
+        return files >= total
+    stats = item.get("statistics") or {}
+    return float(stats.get("percentOfEpisodes") or 0) >= 100
+
+
 class SonarrClient:
     def __init__(self) -> None:
         self.settings = get_settings()
@@ -416,8 +442,7 @@ class SonarrClient:
             series_id = int(item.get("id") or 0)
             if not series_id:
                 continue
-            stats = item.get("statistics") or {}
-            if stats.get("percentOfEpisodes", 0) >= 100:
+            if is_complete(item):
                 result[series_id] = "available"
             elif series_id in queued:
                 result[series_id] = "downloading"
@@ -439,8 +464,7 @@ class SonarrClient:
             )
         except UpstreamError:
             return "requested"
-        stats = (item or {}).get("statistics") or {}
-        if stats.get("percentOfEpisodes", 0) >= 100:
+        if is_complete(item or {}):
             return "available"
         # «скачивается» — только если серия реально в очереди Sonarr;
         # иначе заявка просто ждёт выхода серий

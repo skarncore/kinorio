@@ -295,6 +295,8 @@ export interface SeriesFollow {
   title: string;
   year: number | null;
   quality: string;
+  library_quality?: string | null;
+  upgrade?: boolean;
   follow: boolean;
   sonarr_id: number | null;
   seasons: { season: number; state: string }[];
@@ -320,6 +322,8 @@ export interface SeriesSeasons {
   tmdb_id: number;
   follow: boolean;
   quality: string;
+  library_quality?: string | null;
+  upgrade?: boolean;
   seasons: SeriesSeasonState[];
   totals: { episodes: number; with_file: number; size_bytes: number };
   queue: {
@@ -905,6 +909,17 @@ export interface QuickConnectPoll {
   status: "pending" | "ok";
   user_id: string | null;
   user_name: string | null;
+}
+
+
+export interface JellyfinLinkStatus {
+  linked: boolean;
+  user_name: string | null;
+}
+
+
+export interface QuickConnectApprove {
+  ok: boolean;
 }
 
 
