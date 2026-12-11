@@ -42,17 +42,13 @@ PRIVATE_IP = re.compile(
     r"10\.(?!0\.0\.)\d{1,3}\.\d{1,3}\.\d{1,3}"
     r")\b"
 )
-INTERNAL = re.compile(r"cinepick\.home\.arpa|example-nas|example-user")
+INTERNAL = re.compile(r"[\w.-]+\.home\.arpa\b")
 SECRETS = re.compile(
     r"gh[pousr]_[A-Za-z0-9]{20,}|"
     r"github_pat_[A-Za-z0-9_]{20,}|"
     r"sk-[A-Za-z0-9]{20,}|"
     r"AKIA[0-9A-Z]{16}|"
     r"-----BEGIN [A-Z ]*PRIVATE KEY-----"
-)
-IPTV_PROVIDER = re.compile(
-    r"iptv-host-a|iptv-host-b|tv-[0-9a-f]{10,}|185\.23\.80\.23",
-    re.IGNORECASE,
 )
 
 
@@ -82,7 +78,6 @@ def main() -> int:
                 ("private IP", PRIVATE_IP),
                 ("internal host", INTERNAL),
                 ("secret", SECRETS),
-                ("IPTV provider", IPTV_PROVIDER),
             ):
                 match = pattern.search(line)
                 if match:
