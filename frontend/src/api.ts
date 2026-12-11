@@ -9,7 +9,6 @@ import type {
   SearchResponse,
   SessionOut,
   TitleDetail,
-  PersonPage,
   PersonOut,
   PersonFilmography,
   PersonExtras,
@@ -283,9 +282,6 @@ export const api = {
 
   season: (tmdbId: number, seasonNumber: number) =>
     request<EpisodeOut[]>(`/api/titles/${tmdbId}/season/${seasonNumber}`),
-
-  person: (personId: number, page = 1) =>
-    request<PersonPage>(`/api/people/${personId}?page=${page}&limit=42`),
 
   // Страница персоны грузится тремя частями: шапка → карточки → Wikidata.
   personHead: (personId: number) =>

@@ -182,35 +182,46 @@ def test_trending_offset_for_infinite_scroll(client):
 
 
 def test_person_filmography_pagination(client):
-    first = client.get("/api/people/137427?limit=1&page=1")
-    assert first.status_code == 200
-    payload = first.json()
-    assert payload["person"]["name"] == "Дени Вильнёв"
-    assert payload["total"] == 2
-    assert payload["has_more"] is True
-    assert payload["items"][0]["title"] == "Дюна: Часть вторая"
+    head = client.get("/api/people/137427/head")
+    assert head.status_code == 200
+    assert head.json()["name"] == "Дени Вильнёв"
 
-    second = client.get("/api/people/137427?limit=1&page=2").json()
+    first = client.get("/api/people/137427/filmography?limit=1&page=1").json()
+    assert first["total"] == 2
+    assert first["has_more"] is True
+    assert first["items"][0]["title"] == "Дюна: Часть вторая"
+
+    second = client.get("/api/people/137427/filmography?limit=1&page=2").json()
     assert second["has_more"] is False
     assert second["items"][0]["title"] == "Дюна"
 
 
 def test_actor_filmography_and_unknown_person(client):
-    payload = client.get("/api/people/1190668").json()
-    assert payload["person"]["name"] == "Тимоти Шаламе"
+    head = client.get("/api/people/1190668/head")
+    assert head.json()["name"] == "Тимоти Шаламе"
+    payload = client.get("/api/people/1190668/filmography").json()
     assert payload["total"] == 1
     assert payload["items"][0]["reason"] == "актёр"
-    assert client.get("/api/people/999999").status_code == 404
+    assert client.get("/api/people/999999/head").status_code == 404
 
 
 def test_person_filmography_sorted_by_rating(client):
-    payload = client.get("/api/people/525?limit=2").json()
+    payload = client.get("/api/people/525/filmography?limit=2").json()
     assert [item["title"] for item in payload["items"]] == [
         "Интерстеллар",
         "Оппенгеймер",
     ]
     ratings = [item["rating"] for item in payload["items"]]
     assert ratings == sorted(ratings, reverse=True)
+
+
+def test_legacy_person_endpoint_is_deprecated(client):
+    # Эндпоинт оставлен для старых клиентов, но страница ходит тремя частями.
+    response = client.get("/api/people/137427?limit=1")
+    assert response.status_code == 200
+    assert response.json()["person"]["name"] == "Дени Вильнёв"
+    spec = client.get("/openapi.json").json()
+    assert spec["paths"]["/api/people/{person_id}"]["get"]["deprecated"] is True
 
 
 def test_person_head_is_separate_from_slow_data(client):

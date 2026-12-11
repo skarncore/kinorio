@@ -8,6 +8,9 @@ DuckDNS не обновить, туннель отваливается до ру
 обновляет DuckDNS и сообщает об этом в Telegram, при ошибке — отдельным
 сообщением. Первый запуск запоминает адрес молча, чтобы после деплоя не
 приходило уведомление о «смене» с пустого значения.
+
+Если DuckDNS не настроен, задача сразу выходит: внешний IP не запрашивается,
+чтобы сервер не ходил в сторонний сервис ради функции, которой не пользуются.
 """
 
 from __future__ import annotations
@@ -113,6 +116,14 @@ def _notify(text: str) -> bool:
 def run() -> dict[str, Any]:
     """Проверить IP, обновить DuckDNS, уведомить при изменении."""
     settings = get_settings()
+    subdomain = (settings.duckdns_subdomain or "").strip()
+    token = (settings.duckdns_token or "").strip()
+    if not subdomain or not token:
+        # DuckDNS не настроен: функция не используется, поэтому внешний IP
+        # не запрашиваем — иначе каждый такой сервер раз в 10 минут ходил бы
+        # в сторонний сервис без пользы для владельца.
+        return {"ok": True, "duckdns": "not configured"}
+
     state = _load_state()
     previous = str(state.get("ip") or "")
     checked_at = utcnow().isoformat(timespec="seconds")
@@ -132,8 +143,6 @@ def run() -> dict[str, Any]:
         _save_state({**state, "checked_at": checked_at, "error": None})
         return {"ok": True, "ip": ip, "changed": False}
 
-    subdomain = (settings.duckdns_subdomain or "").strip()
-    token = (settings.duckdns_token or "").strip()
     changed = bool(previous and previous != ip)
     result: dict[str, Any] = {
         "ok": True,
@@ -142,21 +151,14 @@ def run() -> dict[str, Any]:
         "changed": changed,
     }
 
-    ok = False
-    message = ""
-    if not subdomain or not token:
-        result.update(duckdns="not configured")
-        log.warning("public ip %s изменился, DuckDNS не настроен", ip)
-        duckdns_line = "DuckDNS не настроен: обновите запись вручную"
+    ok, message = update_duckdns(subdomain, token, ip)
+    result.update(duckdns="ok" if ok else "error", message=message)
+    if ok:
+        log.info("duckdns %s обновлён на %s", subdomain, ip)
+        duckdns_line = f"DuckDNS: {subdomain}.duckdns.org обновлён"
     else:
-        ok, message = update_duckdns(subdomain, token, ip)
-        result.update(duckdns="ok" if ok else "error", message=message)
-        if ok:
-            log.info("duckdns %s обновлён на %s", subdomain, ip)
-            duckdns_line = f"DuckDNS: {subdomain}.duckdns.org обновлён"
-        else:
-            log.warning("duckdns %s не обновился: %s", subdomain, message)
-            duckdns_line = f"DuckDNS: ошибка — {message}"
+        log.warning("duckdns %s не обновился: %s", subdomain, message)
+        duckdns_line = f"DuckDNS: ошибка — {message}"
 
     # Смена IP — отдельное событие: сообщаем о ней даже если DuckDNS не
     # ответил, иначе владелец не узнает, что внешний адрес изменился.
@@ -175,11 +177,9 @@ def run() -> dict[str, Any]:
         {
             "ip": ip,
             "checked_at": checked_at,
-            "updated_at": checked_at if result.get("duckdns") == "ok" else state.get("updated_at"),
-            "duckdns": result.get("duckdns"),
-            "error": None
-            if result.get("duckdns") in ("ok", "not configured")
-            else result.get("message"),
+            "updated_at": checked_at if ok else state.get("updated_at"),
+            "duckdns": "ok" if ok else "error",
+            "error": None if ok else message,
         }
     )
     return result

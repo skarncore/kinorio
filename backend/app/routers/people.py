@@ -22,13 +22,18 @@ def _upstream(exc: UpstreamError) -> HTTPException:
     return HTTPException(status_code=502, detail=f"TMDb недоступен: {exc.message}")
 
 
-@router.get("/{person_id}", response_model=PersonPage)
+@router.get("/{person_id}", response_model=PersonPage, deprecated=True)
 def person(
     person_id: int,
     page: int = Query(default=1, ge=1),
     limit: int = Query(default=24, ge=1, le=48),
     db: Session = Depends(get_db),
 ) -> PersonPage:
+    """Устарел: собирает все три части сразу и отвечает медленно.
+
+    Страница персоны ходит в `/head`, `/filmography` и `/extras`.
+    Оставлен для старых клиентов; удаление — отдельное ломающее изменение.
+    """
     try:
         return get_person_page(db, person_id, page, limit)
     except UpstreamError as exc:

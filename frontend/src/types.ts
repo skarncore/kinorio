@@ -204,16 +204,6 @@ export interface PersonOut {
   awards: PersonAward[];
 }
 
-export interface PersonPage {
-  person: PersonOut;
-  items: Card[];
-  known_for: Card[];
-  page: number;
-  limit: number;
-  total: number;
-  has_more: boolean;
-}
-
 /** Второй этап страницы персоны: карточки фильмографии. */
 export interface PersonFilmography {
   items: Card[];
@@ -785,7 +775,7 @@ export interface ConnectivityHost {
   name: string;
   host: string;
   url: string;
-  role: "baseline" | "required";
+  role: "baseline" | "required" | "companion" | "optional";
   ips: string[];
   ok: boolean;
   status: number | null;

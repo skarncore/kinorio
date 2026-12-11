@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { api } from "../api";
+import { summarizeConnectivity } from "../connectivity";
 import { formatMoment } from "../format";
 import type { ConnectivityHost, ConnectivityResult } from "../types";
 
@@ -75,54 +76,6 @@ async function probeDevice(): Promise<DeviceProbe[]> {
 function hostLabel(host: ConnectivityHost): string {
   if (!host.ips.length) return "IP не определился";
   return host.ips.join(", ");
-}
-
-interface Summary {
-  tone: "ok" | "warn" | "fail";
-  title: string;
-  text: string;
-}
-
-function summarize(hosts: ConnectivityHost[]): Summary | null {
-  if (!hosts.length) return null;
-  const baseline = hosts.filter((host) => host.role === "baseline");
-  const required = hosts.filter((host) => host.role === "required");
-  const internet = baseline.some((host) => host.ok);
-  const tmdb = required.find((host) => host.id === "tmdb_api")?.ok ?? false;
-
-  if (internet && tmdb) {
-    return {
-      tone: "ok",
-      title: "Интернет работает, TMDb доступен",
-      text: "Сервер видит и контрольные сайты, и TMDb. Можно вставлять ключ.",
-    };
-  }
-  if (internet && !tmdb) {
-    return {
-      tone: "fail",
-      title: "Интернет работает, но TMDb недоступен",
-      text:
-        "Google или Яндекс отвечают, а api.themoviedb.org — нет. Обычно это " +
-        "блокировка на стороне провайдера, DNS-заглушка или фильтрация. " +
-        "Именно поэтому ключ не проходит проверку.",
-    };
-  }
-  if (!internet && tmdb) {
-    return {
-      tone: "warn",
-      title: "TMDb доступен, но Google и Яндекс не отвечают",
-      text:
-        "На работу CinePick это не влияет: TMDb нужен, а контрольные сайты — " +
-        "только для диагностики.",
-    };
-  }
-  return {
-    tone: "fail",
-    title: "Сервер не видит интернет",
-    text:
-      "Ни Google, ни Яндекс не ответили. Проверьте сеть, DNS, VPN или прокси " +
-      "на сервере CinePick.",
-  };
 }
 
 function ServerRow({ host }: { host: ConnectivityHost }) {
@@ -235,10 +188,12 @@ export default function ConnectivitySection({ setup = false }: Props) {
   }, [load]);
 
   const hosts = data?.hosts ?? [];
-  const summary = summarize(hosts);
+  const summary = summarizeConnectivity(hosts);
   const summaryTone = summary?.tone;
   const baseline = hosts.filter((host) => host.role === "baseline");
   const required = hosts.filter((host) => host.role === "required");
+  const companions = hosts.filter((host) => host.role === "companion");
+  const optional = hosts.filter((host) => host.role === "optional");
 
   // Всё хорошо — подробности свёрнуты; есть проблема — раскрыты.
   // Ручной выбор пользователя автообновление не перебивает.
@@ -257,9 +212,10 @@ export default function ConnectivitySection({ setup = false }: Props) {
       <h2>Доступ к внешним адресам</h2>
       <p className="muted">
         Google и Яндекс — контрольные точки: если они отвечают, интернет на
-        сервере есть. TMDb нужен CinePick, поэтому проверяется тоже с сервера.
-        YouTube проверяется на этом устройстве: трейлеры играет браузер или
-        телевизор, а не сервер.
+        сервере есть. TMDb, Wikidata и Википедия нужны CinePick и проверяются
+        с сервера. Отдельная группа — метаданные Radarr и Sonarr: без них
+        новые фильмы и сериалы не добавляются. YouTube проверяется на этом
+        устройстве: трейлеры играет браузер или телевизор, а не сервер.
       </p>
       {summary && (
         <div className={`connectivity-summary is-${summary.tone}`} role="status">
@@ -306,6 +262,20 @@ export default function ConnectivitySection({ setup = false }: Props) {
         {required.map((host) => (
           <ServerRow key={host.id} host={host} />
         ))}
+
+        <div className="connectivity-group">Нужно Radarr и Sonarr</div>
+        {companions.map((host) => (
+          <ServerRow key={host.id} host={host} />
+        ))}
+
+        {optional.length > 0 && (
+          <>
+            <div className="connectivity-group">Дополнительно</div>
+            {optional.map((host) => (
+              <ServerRow key={host.id} host={host} />
+            ))}
+          </>
+        )}
 
         <div className="connectivity-group">Это устройство</div>
         {device.map((host) => (

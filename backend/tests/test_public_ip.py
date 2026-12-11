@@ -87,18 +87,21 @@ def test_ip_change_is_reported_even_if_duckdns_fails(monkeypatch):
     assert state["error"] == "KO"
 
 
-def test_unconfigured_duckdns_only_reports_on_change(monkeypatch):
-    public_ip._save_state({"ip": "203.0.113.7"})
+def test_unconfigured_duckdns_skips_ip_lookup(monkeypatch):
+    """Без DuckDNS не ходим за внешним IP: функция не используется."""
+    calls: list[str] = []
     sent: list[str] = []
     monkeypatch.setattr(public_ip, "get_settings", lambda: _settings("", ""))
-    monkeypatch.setattr(public_ip, "current_ip", lambda: "198.51.100.9")
+    monkeypatch.setattr(
+        public_ip, "current_ip", lambda: calls.append("lookup") or "198.51.100.9"
+    )
     monkeypatch.setattr(public_ip, "_notify", lambda text: sent.append(text) or True)
 
     result = public_ip.run()
 
-    assert result["duckdns"] == "not configured"
-    assert len(sent) == 1
-    assert "DuckDNS не настроен" in sent[0]
+    assert result == {"ok": True, "duckdns": "not configured"}
+    assert calls == []
+    assert sent == []
 
 
 def test_lookup_failure_is_silent(monkeypatch):
