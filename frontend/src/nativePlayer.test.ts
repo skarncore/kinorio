@@ -46,16 +46,20 @@ describe("nativePlayer", () => {
 
 describe("openInsideApp / openJellyfinCard", () => {
   it("без моста не открывает страницу внутри приложения", () => {
-    expect(openInsideApp("http://jellyfin/web/index.html")).toBe(false);
-    expect(() => openJellyfinCard("http://jellyfin/web/index.html")).not.toThrow();
+    expect(openInsideApp("/jellyfin/web/index.html")).toBe(false);
+    expect(() => openJellyfinCard("/jellyfin/web/index.html")).not.toThrow();
   });
 
-  it("с мостом открывает карточку в WebView, а не в браузере", () => {
+  it("относительный путь Jellyfin превращается в абсолютный", () => {
     const calls: string[] = [];
     const scope = globalThis as unknown as {
-      window?: { CinePickNative?: { openInside?: (url: string) => boolean } };
+      window?: {
+        location: { origin: string; assign: (url: string) => void };
+        CinePickNative?: { openInside?: (url: string) => boolean };
+      };
     };
     scope.window = {
+      location: { origin: "http://app.test", assign: (url: string) => calls.push(url) },
       CinePickNative: {
         openInside: (url: string) => {
           calls.push(url);
@@ -64,8 +68,28 @@ describe("openInsideApp / openJellyfinCard", () => {
       },
     };
     try {
-      openJellyfinCard("http://jellyfin/web/index.html#/details?id=1");
-      expect(calls).toEqual(["http://jellyfin/web/index.html#/details?id=1"]);
+      openJellyfinCard("/jellyfin/web/index.html#/details?id=1");
+      expect(calls).toEqual([
+        "http://app.test/jellyfin/web/index.html#/details?id=1",
+      ]);
+    } finally {
+      delete scope.window;
+    }
+  });
+
+  it("без моста идёт в ту же вкладку абсолютным адресом", () => {
+    const assigned: string[] = [];
+    const scope = globalThis as unknown as {
+      window?: { location: { origin: string; assign: (url: string) => void } };
+    };
+    scope.window = {
+      location: { origin: "http://app.test", assign: (url: string) => assigned.push(url) },
+    };
+    try {
+      openJellyfinCard("/jellyfin/web/index.html#/details?id=2");
+      expect(assigned).toEqual([
+        "http://app.test/jellyfin/web/index.html#/details?id=2",
+      ]);
     } finally {
       delete scope.window;
     }

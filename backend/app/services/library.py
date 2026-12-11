@@ -21,6 +21,8 @@ from ..schemas import (
     Card,
     CastMember,
     CollectionOut,
+    PersonExtras,
+    PersonFilmography,
     PersonOut,
     PersonPage,
     SearchResponse,
@@ -441,10 +443,15 @@ def _summary_card(
     library: dict[int, dict[str, Any]],
     quality_profile: str = "1080p_ru",
     reason: str = "",
+    *,
+    commit: bool = True,
 ) -> Card:
     title = sync_title(db, movie)
-    # короткая транзакция: не держим блокировку записи во время сетевых вызовов
-    db.commit()
+    # короткая транзакция: не держим блокировку записи во время сетевых вызовов.
+    # В списках (фильмография) commit=False и один общий коммит на пачку:
+    # каждый коммит в Postgres — это fsync WAL, на NAS ~110 мс на карточку.
+    if commit:
+        db.commit()
     release = release_status_for(movie)
     return build_card(
         db,
@@ -835,54 +842,102 @@ def _relation_photos(
     return result
 
 
-def person_page(
-    db: Session, person_id: int, page: int = 1, limit: int = 24
-) -> PersonPage:
-    cache_key = make_key("person", "page8", int(person_id), int(page), int(limit))
+PERSON_HEAD_TTL = 6 * 3600
+
+
+def person_head(person_id: int) -> PersonOut:
+    """Шапка персоны: только TMDb, три запроса параллельно.
+
+    Wikidata и Wikipedia сюда не входят — они медленные и живут в
+    `person_extras`, чтобы страница открывалась сразу.
+    """
+    cache_key = make_key("person", "head1", int(person_id))
     cached = cache.get(cache_key)
     if isinstance(cached, dict):
         try:
-            return PersonPage.model_validate(cached)
+            return PersonOut.model_validate(cached)
         except Exception:
-            log.debug("person page cache is stale for %s", person_id, exc_info=True)
+            log.debug("person head cache is stale for %s", person_id, exc_info=True)
 
     client = tmdb()
-    data = client.person(person_id)
+    with ThreadPoolExecutor(max_workers=3) as pool:
+        person_future = pool.submit(client.person, person_id)
+        external_future = pool.submit(client.person_external_ids, person_id)
+        images_future = pool.submit(client.person_images, person_id)
+
+        try:
+            data = person_future.result()
+        except UpstreamError:
+            # редкий обрыв TLS при параллельном запросе: повторяем по одному
+            log.debug("person head person call failed", exc_info=True)
+            data = client.person(person_id)
+        try:
+            external_ids = external_future.result()
+        except UpstreamError:
+            log.debug("person head external_ids failed", exc_info=True)
+            try:
+                external_ids = client.person_external_ids(person_id)
+            except UpstreamError:
+                external_ids = {}
+        try:
+            paths = images_future.result()
+        except UpstreamError:
+            log.debug("person head images failed", exc_info=True)
+            try:
+                paths = client.person_images(person_id)
+            except UpstreamError:
+                paths = []
+        images = [url for path in paths[:6] if (url := image_url(path, "w780"))]
+
+    result = PersonOut(
+        id=int(data["id"]),
+        name=data.get("name") or "",
+        profile_url=image_url(data.get("profile_path"), "w780"),
+        biography=str(data.get("biography") or ""),
+        biography_url=None,
+        birthday=data.get("birthday") or None,
+        deathday=data.get("deathday") or None,
+        place_of_birth=data.get("place_of_birth") or None,
+        also_known_as=[
+            str(item) for item in (data.get("also_known_as") or []) if item
+        ],
+        imdb_id=data.get("imdb_id") or None,
+        known_for_department=data.get("known_for_department") or None,
+        homepage=data.get("homepage") or None,
+        gender=data.get("gender") if data.get("gender") in (1, 2) else None,
+        external_ids=external_ids,
+        images=images,
+    )
+    try:
+        cache.set(
+            "person", cache_key, result.model_dump(mode="json"), PERSON_HEAD_TTL
+        )
+    except Exception:
+        log.debug("person head cache write failed", exc_info=True)
+    return result
+
+
+def person_filmography(
+    db: Session, person_id: int, page: int = 1, limit: int = 24
+) -> PersonFilmography:
+    """Карточки фильмографии: отдельный запрос после шапки."""
+    cache_key = make_key("person", "films1", int(person_id), int(page), int(limit))
+    cached = cache.get(cache_key)
+    if isinstance(cached, dict):
+        try:
+            return PersonFilmography.model_validate(cached)
+        except Exception:
+            log.debug(
+                "person filmography cache is stale for %s", person_id, exc_info=True
+            )
+
+    client = tmdb()
     credits = client.person_credits(person_id)
+    if not credits:
+        # пустая фильмография бывает и у реальной персоны, но неизвестный id
+        # должен давать 404, а не пустую страницу; шапка обычно уже в кэше
+        person_head(person_id)
     credits.sort(key=_filmography_key, reverse=True)
-    try:
-        external_ids = client.person_external_ids(person_id)
-    except UpstreamError:
-        external_ids = {}
-    biography = str(data.get("biography") or "")
-    biography_url: str | None = None
-    wikidata_id = external_ids.get("wikidata_id")
-    # TMDb не всегда имеет русский текст: добираем вступление из ru.wikipedia
-    # по Wikidata sitelink. Только когда биография пустая.
-    if not biography and wikidata_id:
-        wiki = wikipedia_biography(str(wikidata_id))
-        text = str(wiki.get("text") or "").strip()
-        if text:
-            biography = text
-            biography_url = wiki.get("url")
-    relations: list[dict[str, Any]] = []
-    awards: list[str] = []
-    if get_settings().person_wikidata_enabled and wikidata_id:
-        extras = wikidata_person_extras(wikidata_id)
-        relations = list(extras.get("relations") or [])
-        awards = [
-            item for item in (extras.get("awards") or []) if isinstance(item, dict)
-        ]
-        if relations:
-            relations = _relation_photos(client, relations)
-    try:
-        images = [
-            url
-            for path in client.person_images(person_id)[:6]
-            if (url := image_url(path, "w780"))
-        ]
-    except UpstreamError:
-        images = []
     total = len(credits)
     start = max(0, (page - 1) * limit)
     end = start + limit
@@ -893,6 +948,7 @@ def person_page(
             entry["movie"],
             library,
             reason=", ".join(entry["roles"]),
+            commit=False,
         )
         for entry in credits[start:end]
     ]
@@ -911,37 +967,99 @@ def person_page(
                 entry["movie"],
                 library,
                 reason=", ".join(entry["roles"]),
+                commit=False,
             )
             for entry in (released or credits)[:4]
         ]
-    result = PersonPage(
-        person=PersonOut(
-            id=int(data["id"]),
-            name=data.get("name") or "",
-            profile_url=image_url(data.get("profile_path"), "w780"),
-            biography=biography,
-            biography_url=biography_url,
-            birthday=data.get("birthday") or None,
-            deathday=data.get("deathday") or None,
-            place_of_birth=data.get("place_of_birth") or None,
-            also_known_as=[
-                str(item) for item in (data.get("also_known_as") or []) if item
-            ],
-            imdb_id=data.get("imdb_id") or None,
-            known_for_department=data.get("known_for_department") or None,
-            homepage=data.get("homepage") or None,
-            gender=data.get("gender") if data.get("gender") in (1, 2) else None,
-            external_ids=external_ids,
-            images=images,
-            relations=relations,
-            awards=awards,
-        ),
+    # один коммит на всю страницу: карточки создают записи в titles, и
+    # отдельный коммит на каждую — это fsync WAL в Postgres, до ~3 с на 28 карточек
+    db.commit()
+    result = PersonFilmography(
         items=items,
         known_for=known_for,
         page=page,
         limit=limit,
         total=total,
         has_more=end < total,
+    )
+    try:
+        cache.set(
+            "person",
+            cache_key,
+            result.model_dump(mode="json"),
+            PERSON_PAGE_TTL,
+        )
+    except Exception:
+        log.debug("person filmography cache write failed", exc_info=True)
+    return result
+
+
+def person_extras(person_id: int) -> PersonExtras:
+    """Медленные данные: Wikidata (семья, награды) и Wikipedia-биография.
+
+    Запрашивается отдельно, уже после шапки: если Wikidata отвечает
+    медленно или лимитирует (429), страница всё равно остаётся рабочей.
+    """
+    head = person_head(person_id)
+    wikidata_id = head.external_ids.get("wikidata_id")
+    relations: list[dict[str, Any]] = []
+    awards: list[dict[str, Any]] = []
+    if get_settings().person_wikidata_enabled and wikidata_id:
+        data = wikidata_person_extras(wikidata_id)
+        relations = list(data.get("relations") or [])
+        awards = [
+            item for item in (data.get("awards") or []) if isinstance(item, dict)
+        ]
+        if relations:
+            relations = _relation_photos(tmdb(), relations)
+    biography = ""
+    biography_url: str | None = None
+    # TMDb не всегда имеет русский текст: добираем вступление из ru.wikipedia
+    # по Wikidata sitelink. Только когда биография TMDb пустая.
+    if not head.biography.strip() and wikidata_id:
+        wiki = wikipedia_biography(str(wikidata_id))
+        text = str(wiki.get("text") or "").strip()
+        if text:
+            biography = text
+            biography_url = wiki.get("url")
+    return PersonExtras(
+        biography=biography,
+        biography_url=biography_url,
+        relations=relations,
+        awards=awards,
+    )
+
+
+def person_page(
+    db: Session, person_id: int, page: int = 1, limit: int = 24
+) -> PersonPage:
+    """Сборка всех трёх частей: для старых клиентов и телевизора."""
+    cache_key = make_key("person", "page9", int(person_id), int(page), int(limit))
+    cached = cache.get(cache_key)
+    if isinstance(cached, dict):
+        try:
+            return PersonPage.model_validate(cached)
+        except Exception:
+            log.debug("person page cache is stale for %s", person_id, exc_info=True)
+
+    head = person_head(person_id)
+    films = person_filmography(db, person_id, page, limit)
+    extras = person_extras(person_id)
+    result = PersonPage(
+        person=head.model_copy(
+            update={
+                "biography": head.biography or extras.biography,
+                "biography_url": head.biography_url or extras.biography_url,
+                "relations": extras.relations,
+                "awards": extras.awards,
+            }
+        ),
+        items=films.items,
+        known_for=films.known_for,
+        page=films.page,
+        limit=films.limit,
+        total=films.total,
+        has_more=films.has_more,
     )
     try:
         cache.set(

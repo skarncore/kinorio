@@ -6,29 +6,39 @@ import { ageLabel, formatPersonDate } from "../person";
 import type {
   Card,
   PersonAward,
+  PersonExtras,
+  PersonFilmography,
   PersonOut,
   PersonRelation,
-  PersonPage as PersonPageData,
 } from "../types";
 
-// Возврат из фильма в фильмографию не должен заново собирать страницу:
-// держим первую страницу в памяти и sessionStorage. В WebView приставки
-// sessionStorage переживает перезагрузку документа, а серверный кэш
-// (1.14.24) подстраховывает после смерти процесса.
-const PERSON_CACHE_PREFIX = "cinepick:person:v4:";
-const personMemoryCache = new Map<string, PersonPageData>();
+// Страница персоны собирается тремя частями: шапка (TMDb), карточки
+// фильмографии и медленные данные Wikidata/Wikipedia. Каждая часть
+// кэшируется отдельно: шапка появляется сразу, остальное догружается.
+// В WebView приставки sessionStorage переживает перезагрузку документа,
+// а серверный кэш подстраховывает после смерти процесса.
+const PERSON_CACHE_PREFIX = "cinepick:person:v5:";
+const personMemoryCache = new Map<string, unknown>();
 
-function personCacheKey(personId: string, page: number): string {
-  return `${personId}:${page}`;
+function headCacheKey(personId: string): string {
+  return `${personId}:head`;
 }
 
-function readPersonCache(key: string): PersonPageData | null {
+function filmsCacheKey(personId: string, page: number): string {
+  return `${personId}:films:${page}`;
+}
+
+function extrasCacheKey(personId: string): string {
+  return `${personId}:extras`;
+}
+
+function readCache<T>(key: string): T | null {
   const inMemory = personMemoryCache.get(key);
-  if (inMemory) return inMemory;
+  if (inMemory) return inMemory as T;
   try {
     const raw = sessionStorage.getItem(PERSON_CACHE_PREFIX + key);
     if (!raw) return null;
-    const parsed = JSON.parse(raw) as PersonPageData;
+    const parsed = JSON.parse(raw) as T;
     personMemoryCache.set(key, parsed);
     return parsed;
   } catch {
@@ -36,7 +46,7 @@ function readPersonCache(key: string): PersonPageData | null {
   }
 }
 
-function writePersonCache(key: string, payload: PersonPageData): void {
+function writeCache<T>(key: string, payload: T): void {
   personMemoryCache.set(key, payload);
   try {
     sessionStorage.setItem(PERSON_CACHE_PREFIX + key, JSON.stringify(payload));
@@ -217,6 +227,32 @@ function PersonAbout({
     setPhotoIndex(0);
     setExpanded(false);
   }, [person.id]);
+  // Первое перелистывание не должно ждать сеть: держим остальные кадры
+  // в кэше браузера (ответы /api/images кэшируются на 7 дней). Запускаем
+  // с задержкой, чтобы не отбирать канал у главного фото и карточек.
+  const photosKey = photos.join("|");
+  useEffect(() => {
+    if (photos.length < 2) return;
+    let cancelled = false;
+    const timer = window.setTimeout(() => {
+      for (const src of photos) {
+        if (cancelled) return;
+        const image = new Image();
+        image.decoding = "async";
+        (
+          image as unknown as { fetchPriority?: string }
+        ).fetchPriority = "low";
+        image.src = src;
+        // заранее декодируем, чтобы переключение не показывало пустой кадр
+        image.decode?.().catch(() => undefined);
+      }
+    }, 150);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+    // photosKey меняется только вместе с содержимым галереи
+  }, [photosKey]);
   const birthday = formatPersonDate(person.birthday);
   const deathday = formatPersonDate(person.deathday);
   const age = ageLabel(person.birthday, person.deathday);
@@ -253,6 +289,8 @@ function PersonAbout({
                 className="person-hero-photo person-hero-photo-main"
                 src={currentPhoto}
                 alt={person.name}
+                // главное фото не должно стоять в очереди за постерами сетки
+                {...({ fetchpriority: "high" } as Record<string, string>)}
               />
             ) : (
               <div className="person-hero-photo person-hero-fallback">
@@ -308,9 +346,11 @@ function PersonAbout({
         <div className="person-hero-body">
           <p className="eyebrow">Персона</p>
           <h1>{person.name}</h1>
-          <p className="muted person-hero-count">
-            {total} фильмов · по рейтингу
-          </p>
+          {total > 0 && (
+            <p className="muted person-hero-count">
+              {total} фильмов · по рейтингу
+            </p>
+          )}
 
           <div className="person-hero-facts">
             {(birthday || deathday) && (
@@ -516,55 +556,93 @@ function PersonAbout({
 export default function PersonPage() {
   const { personId = "" } = useParams();
   const navigate = useNavigate();
-  const [data, setData] = useState<PersonPageData | null>(null);
+  const [person, setPerson] = useState<PersonOut | null>(null);
+  const [extras, setExtras] = useState<PersonExtras | null>(null);
+  const [films, setFilms] = useState<PersonFilmography | null>(null);
   const [items, setItems] = useState<Card[]>([]);
   const [page, setPage] = useState(1);
   const [hasMore, setHasMore] = useState(false);
   const [loading, setLoading] = useState(false);
   const [initialLoading, setInitialLoading] = useState(true);
+  const [filmsLoading, setFilmsLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  const [filmsError, setFilmsError] = useState<string | null>(null);
   const sentinel = useRef<HTMLDivElement>(null);
   const loadingRef = useRef(false);
 
   useEffect(() => {
-    const key = personCacheKey(personId, 1);
-    const cached = readPersonCache(key);
-    setData(cached);
-    setItems(cached ? cached.items : []);
-    setPage(cached ? cached.page : 1);
-    setHasMore(cached ? cached.has_more : false);
+    const cachedHead = readCache<PersonOut>(headCacheKey(personId));
+    const cachedExtras = readCache<PersonExtras>(extrasCacheKey(personId));
+    const cachedFilms = readCache<PersonFilmography>(
+      filmsCacheKey(personId, 1),
+    );
+    setPerson(cachedHead);
+    setExtras(cachedExtras);
+    setFilms(cachedFilms);
+    setItems(cachedFilms?.items ?? []);
+    setPage(cachedFilms?.page ?? 1);
+    setHasMore(cachedFilms?.has_more ?? false);
     setError(null);
-    setInitialLoading(!cached);
+    setFilmsError(null);
+    setInitialLoading(!cachedHead);
+    setFilmsLoading(!cachedFilms);
     let cancelled = false;
+
+    // Шапка — первый и самый быстрый запрос; фильмография идёт параллельно,
+    // а Wikidata/Wikipedia запрашиваем после шапки, чтобы сервер не собирал
+    // персону второй раз и не долбил Wikidata лишний раз.
     api
-      .person(Number(personId), 1)
+      .personHead(Number(personId))
       .then((payload) => {
         if (cancelled) return;
-        writePersonCache(key, payload);
-        setData(payload);
+        writeCache(headCacheKey(personId), payload);
+        setPerson(payload);
+        return api.personExtras(Number(personId)).then((slow) => {
+          if (cancelled) return;
+          writeCache(extrasCacheKey(personId), slow);
+          setExtras(slow);
+        });
+      })
+      .catch((err) => {
+        if (cancelled) return;
+        // кэшированную шапку не прячем из-за сетевой ошибки
+        if (!cachedHead) setError(err.message || "Не удалось загрузить персону");
+      })
+      .finally(() => {
+        if (!cancelled) setInitialLoading(false);
+      });
+
+    api
+      .personFilmography(Number(personId), 1)
+      .then((payload) => {
+        if (cancelled) return;
+        writeCache(filmsCacheKey(personId, 1), payload);
+        setFilms(payload);
         setItems(payload.items);
         setPage(payload.page);
         setHasMore(payload.has_more);
       })
       .catch((err) => {
         if (cancelled) return;
-        // кэшированную страницу не прячем из-за сетевой ошибки
-        if (!cached) setError(err.message || "Не удалось загрузить фильмографию");
+        if (!cachedFilms) {
+          setFilmsError(err.message || "Не удалось загрузить фильмографию");
+        }
       })
       .finally(() => {
-        if (!cancelled) setInitialLoading(false);
+        if (!cancelled) setFilmsLoading(false);
       });
+
     return () => {
       cancelled = true;
     };
   }, [personId]);
 
   const loadMore = async () => {
-    if (!data || loadingRef.current || !hasMore) return;
+    if (!films || loadingRef.current || !hasMore) return;
     loadingRef.current = true;
     setLoading(true);
     try {
-      const next = await api.person(Number(personId), page + 1);
+      const next = await api.personFilmography(Number(personId), page + 1);
       setItems((prev) => {
         const seen = new Set(prev.map((card) => card.tmdb_id));
         return [...prev, ...next.items.filter((card) => !seen.has(card.tmdb_id))];
@@ -572,7 +650,9 @@ export default function PersonPage() {
       setPage(next.page);
       setHasMore(next.has_more);
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Не удалось загрузить ещё");
+      setFilmsError(
+        err instanceof Error ? err.message : "Не удалось загрузить ещё",
+      );
     } finally {
       loadingRef.current = false;
       setLoading(false);
@@ -582,7 +662,7 @@ export default function PersonPage() {
   loadMoreRef.current = loadMore;
 
   useEffect(() => {
-    if (!hasMore || initialLoading) return;
+    if (!hasMore || filmsLoading) return;
     const element = sentinel.current;
     if (!element) return;
     const observer = new IntersectionObserver(
@@ -593,9 +673,20 @@ export default function PersonPage() {
     );
     observer.observe(element);
     return () => observer.disconnect();
-  }, [hasMore, initialLoading, page]);
+  }, [hasMore, filmsLoading, page]);
 
-  const knownFor = data?.known_for ?? [];
+  const knownFor = films?.known_for ?? [];
+  // Медленные данные (Wikidata) дополняют шапку, когда приходят; до этого
+  // показываем только то, что отдал TMDb.
+  const personView: PersonOut | null = person
+    ? {
+        ...person,
+        biography: person.biography || extras?.biography || "",
+        biography_url: person.biography_url ?? extras?.biography_url ?? null,
+        relations: extras?.relations ?? person.relations,
+        awards: extras?.awards ?? person.awards,
+      }
+    : null;
 
   return (
     <div className="person-page">
@@ -603,20 +694,20 @@ export default function PersonPage() {
         ← Назад
       </button>
 
-      {initialLoading && (
+      {initialLoading && !person && (
         <div className="page-center">
           <div className="spinner" />
-          <p>Загружаем фильмографию…</p>
+          <p>Загружаем персону…</p>
         </div>
       )}
 
       {error && <p className="form-error">{error}</p>}
 
-      {data && (
+      {personView && (
         <>
           <PersonAbout
-            person={data.person}
-            total={data.total}
+            person={personView}
+            total={films?.total ?? 0}
             knownFor={knownFor}
             onOpenPerson={(id) => navigate(`/person/${id}`)}
             onOpenTitle={(id, mediaType) =>
@@ -624,7 +715,14 @@ export default function PersonPage() {
             }
           />
 
-          {items.length > 0 ? (
+          {filmsError && <p className="form-error">{filmsError}</p>}
+
+          {filmsLoading && items.length === 0 ? (
+            <div className="page-center">
+              <div className="spinner" />
+              <p>Загружаем фильмографию…</p>
+            </div>
+          ) : items.length > 0 ? (
             <div className="person-grid">
               {items.map((card) => (
                 <MiniTitleCard
@@ -636,7 +734,7 @@ export default function PersonPage() {
               ))}
             </div>
           ) : (
-            <p className="muted">Фильмов не найдено.</p>
+            !filmsLoading && <p className="muted">Фильмов не найдено.</p>
           )}
 
           {hasMore && (

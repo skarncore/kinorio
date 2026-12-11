@@ -511,7 +511,7 @@ def test_movie_grabs_russian_original_without_marker(db, monkeypatch):
             "seeders": 9,
             "customFormatScore": 0,
             "qualityWeight": 50,
-            "title": "Мира.2022.BDRip.1080p",
+            "title": "Мира.BDRip.1080p",
         }
     ]
     monkeypatch.setattr(auto_search, "get_settings", lambda: FakeSettings())
@@ -522,7 +522,7 @@ def test_movie_grabs_russian_original_without_marker(db, monkeypatch):
         media_type="movie",
         tmdb_id=120,
         release_title="Мира.2022.BDRip.1080p",
-        releases=[{"title": "Мира.2022.BDRip.1080p"}],
+        releases=[{"title": "Мира.BDRip.1080p"}],
     )
 
     assert started is True
@@ -564,7 +564,7 @@ def test_movie_falls_back_to_radarr_when_manual_check_finds_nothing(db, monkeypa
             "seeders": 7,
             "customFormatScore": 100,
             "qualityWeight": 40,
-            "title": "American Sniper 2014 BDRip 1080p",
+            "title": "American Sniper BDRip 1080p",
         }
     ]
     releases = [{"title": "Снайпер (2014) [Дублированный]", "audio_language": "ru"}]
@@ -600,7 +600,7 @@ def test_manual_path_skipped_when_radarr_has_ready_release(db, monkeypatch):
             "seeders": 20,
             "customFormatScore": 100,
             "qualityWeight": 60,
-            "title": "How to Train Your Dragon 2 2014 BDRip 1080p",
+            "title": "How to Train Your Dragon 2 BDRip 1080p",
         }
     ]
     releases = [
@@ -746,3 +746,63 @@ def test_grab_falls_back_to_next_release_on_duplicate():
     client = Client()
     auto_search._grab_best(client, 7, False, "Фильм")
     assert client.grabbed == ["ok"]
+
+
+def test_pick_release_skips_release_with_other_year():
+    from app.services.auto_search import pick_release
+
+    wrong = {
+        "title": "The Fall (2006) [1080p] [DVO]",
+        "rejected": False,
+        "downloadAllowed": True,
+        "seeders": 50,
+        "customFormatScore": 100,
+        "qualityWeight": 40,
+    }
+    right = {
+        "title": "The Fall (2008) [1080p] [DVO]",
+        "rejected": False,
+        "downloadAllowed": True,
+        "seeders": 5,
+        "customFormatScore": 100,
+        "qualityWeight": 40,
+    }
+    pick = pick_release(
+        [wrong, right],
+        fallback_allowed=True,
+        year=2008,
+        names=("Запределье", "The Fall"),
+    )
+    assert pick is not None and pick["title"] == right["title"]
+    # только чужой год — брать нечего, даже в fallback
+    assert (
+        pick_release(
+            [wrong],
+            fallback_allowed=True,
+            year=2008,
+            names=("Запределье", "The Fall"),
+        )
+        is None
+    )
+    # без года фильма правило не применяется
+    assert pick_release([wrong], fallback_allowed=True) is not None
+
+
+def test_pick_release_keeps_year_inside_title():
+    from app.services.auto_search import pick_release
+
+    release = {
+        "title": "Blade Runner 2049 (2017) [1080p] [DVO]",
+        "rejected": False,
+        "downloadAllowed": True,
+        "seeders": 10,
+        "customFormatScore": 100,
+        "qualityWeight": 40,
+    }
+    pick = pick_release(
+        [release],
+        fallback_allowed=True,
+        year=2017,
+        names=("Бегущий по лезвию 2049", "Blade Runner 2049"),
+    )
+    assert pick is not None

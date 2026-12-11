@@ -214,6 +214,24 @@ export interface PersonPage {
   has_more: boolean;
 }
 
+/** Второй этап страницы персоны: карточки фильмографии. */
+export interface PersonFilmography {
+  items: Card[];
+  known_for: Card[];
+  page: number;
+  limit: number;
+  total: number;
+  has_more: boolean;
+}
+
+/** Третий этап: Wikidata/Wikipedia, приходит после шапки. */
+export interface PersonExtras {
+  biography: string;
+  biography_url: string | null;
+  relations: PersonRelation[];
+  awards: PersonAward[];
+}
+
 export interface CastMember {
   id: number | null;
   name: string;

@@ -139,6 +139,26 @@ class PersonOut(BaseModel):
     awards: list[PersonAward] = Field(default_factory=list)
 
 
+class PersonFilmography(BaseModel):
+    """Второй этап страницы персоны: карточки фильмографии и «Известен по»."""
+
+    items: list["Card"] = Field(default_factory=list)
+    known_for: list["Card"] = Field(default_factory=list)
+    page: int = 1
+    limit: int = 24
+    total: int = 0
+    has_more: bool = False
+
+
+class PersonExtras(BaseModel):
+    """Третий этап: медленные данные из Wikidata/Wikipedia, не блокируют шапку."""
+
+    biography: str = ""
+    biography_url: str | None = None
+    relations: list[PersonRelation] = Field(default_factory=list)
+    awards: list[PersonAward] = Field(default_factory=list)
+
+
 class PersonPage(BaseModel):
     person: PersonOut
     items: list["Card"] = Field(default_factory=list)

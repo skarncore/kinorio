@@ -92,6 +92,19 @@ export function playJellyfinItem(request: JellyfinPlayback): boolean {
   }
 }
 
+/**
+ * Абсолютный адрес. Jellyfin отдаётся прокси-путём `/jellyfin/…` того же
+ * origin, а нативной стороне (и WebView) нужен полный адрес.
+ */
+function absoluteUrl(url: string): string {
+  if (typeof window === "undefined") return url;
+  try {
+    return new URL(url, window.location.origin).toString();
+  } catch {
+    return url;
+  }
+}
+
 /** Открыть страницу внутри WebView приложения (карточка Jellyfin). */
 export function openInsideApp(url: string): boolean {
   const open = bridge()?.openInside;
@@ -108,8 +121,9 @@ export function openInsideApp(url: string): boolean {
  * в браузере — та же вкладка. Раньше APK уходил в системный браузер.
  */
 export function openJellyfinCard(url: string): void {
-  if (openInsideApp(url)) return;
-  if (typeof window !== "undefined") window.location.assign(url);
+  const target = absoluteUrl(url);
+  if (openInsideApp(target)) return;
+  if (typeof window !== "undefined") window.location.assign(target);
 }
 
 /** Запуск с фолбэком: не вышло — открываем карточку Jellyfin в WebView. */
@@ -118,8 +132,11 @@ export function playOrOpenJellyfin(
   title: string,
   fallbackUrl?: string | null,
 ): void {
-  if (playJellyfinItem({ itemId, title, fallbackUrl })) return;
-  if (fallbackUrl && typeof window !== "undefined") {
-    window.location.assign(fallbackUrl);
+  // Java-сторона открывает запасную ссылку в WebView сама: относительный
+  // путь `/jellyfin/…` ей не годится, нужен абсолютный.
+  const target = fallbackUrl ? absoluteUrl(fallbackUrl) : null;
+  if (playJellyfinItem({ itemId, title, fallbackUrl: target })) return;
+  if (target && typeof window !== "undefined") {
+    window.location.assign(target);
   }
 }

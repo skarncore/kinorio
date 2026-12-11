@@ -213,6 +213,33 @@ def test_person_filmography_sorted_by_rating(client):
     assert ratings == sorted(ratings, reverse=True)
 
 
+def test_person_head_is_separate_from_slow_data(client):
+    response = client.get("/api/people/137427/head")
+    assert response.status_code == 200
+    payload = response.json()
+    assert payload["name"] == "Дени Вильнёв"
+    # шапка без Wikidata: блоки приходят отдельным запросом
+    assert payload["relations"] == []
+    assert payload["awards"] == []
+
+
+def test_person_filmography_endpoint_is_separate(client):
+    payload = client.get("/api/people/137427/filmography?limit=1").json()
+    assert payload["total"] == 2
+    assert payload["has_more"] is True
+    assert payload["items"][0]["title"] == "Дюна: Часть вторая"
+    assert "person" not in payload
+    assert client.get("/api/people/999999/filmography").status_code == 404
+
+
+def test_person_extras_endpoint_returns_slow_block(client):
+    payload = client.get("/api/people/137427/extras").json()
+    assert set(payload) == {"biography", "biography_url", "relations", "awards"}
+    # в mock-режиме внешних Wikidata-данных нет, но страница остаётся рабочей
+    assert payload["relations"] == []
+    assert payload["awards"] == []
+
+
 def test_mock_poster_svg(client):
     response = client.get("/api/mock/poster/693134.svg")
     assert response.status_code == 200

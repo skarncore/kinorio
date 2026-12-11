@@ -1,6 +1,9 @@
 from __future__ import annotations
 
+from sqlalchemy import select
+
 from app.cache import cache
+from app.models import Title
 from app.services import library
 
 
@@ -33,6 +36,9 @@ class FakeTmdb:
         self.calls += 1
         return ["/photo.jpg"]
 
+    def poster(self, tmdb_id: int, _path: str | None = None) -> str:
+        return f"/api/images?poster={tmdb_id}"
+
     def person_credits(self, person_id: int) -> list[dict]:
         self.calls += 1
         return []
@@ -41,6 +47,30 @@ class FakeTmdb:
 class FakeJellyfin:
     def library(self) -> dict:
         return {}
+
+
+class FakeTmdbWithCredits(FakeTmdb):
+    def person_credits(self, person_id: int) -> list[dict]:
+        self.calls += 1
+        return [
+            {
+                "movie": {
+                    "tmdb_id": 900001 + index,
+                    "media_type": "movie",
+                    "title": f"Фильм {index}",
+                    "original_title": f"Movie {index}",
+                    "original_language": "ru",
+                    "year": 2000 + index,
+                    "release_date": f"{2000 + index}-01-01",
+                    "vote_average": 7.0,
+                    "vote_count": 100,
+                    "popularity": 10,
+                    "genre_ids": [],
+                },
+                "roles": ["Актёр"],
+            }
+            for index in range(3)
+        ]
 
 
 def test_person_page_is_cached(db, monkeypatch):
@@ -66,6 +96,35 @@ def test_person_page_is_cached(db, monkeypatch):
     assert second.person.gender == 2
     assert second.person.external_ids == {"imdb_id": "nm1234567", "wikidata_id": "Q1"}
     assert second.person.images == [] or second.person.images[0].startswith("/api/images?url=")
+
+
+def test_person_page_commits_cards_once(db, monkeypatch):
+    """Фильмография: один коммит на страницу, а не на каждую карточку.
+
+    Каждый коммит в Postgres — fsync WAL; на NAS это ~110 мс, то есть
+    отдельные коммиты добавляли к холодной странице до 3 с.
+    """
+    cache.invalidate_service("person")
+    fake = FakeTmdbWithCredits()
+    monkeypatch.setattr(library, "tmdb", lambda: fake)
+    monkeypatch.setattr(library, "jellyfin", lambda: FakeJellyfin())
+
+    commits: list[int] = []
+    original_commit = db.commit
+
+    def counting_commit() -> None:
+        commits.append(1)
+        original_commit()
+
+    monkeypatch.setattr(db, "commit", counting_commit)
+
+    page = library.person_page(db, 987655, 1, 24)
+
+    assert page.total == 3
+    assert len(page.items) == 3
+    assert len(commits) == 1
+    # записи в titles действительно сохранены
+    assert db.scalar(select(Title).where(Title.tmdb_id == 900001)) is not None
 
 
 def test_person_does_not_use_foreign_biography(monkeypatch):

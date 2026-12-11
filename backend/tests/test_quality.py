@@ -244,3 +244,18 @@ def test_meets_quality_compares_requested_and_file_resolution():
     # неизвестное качество файла не блокирует заявку навсегда
     assert meets_quality("4k", None) is True
     assert meets_quality(None, "Bluray-480p") is True
+
+
+def test_release_year_mismatch():
+    from app.quality import release_year_mismatch
+
+    assert release_year_mismatch("The Fall (2006) [1080p] [DVO]", "The Fall", year=2008)
+    # допуск ±1: премьера и мировой прокат расходятся
+    assert not release_year_mismatch("The Fall (2007) [1080p]", "The Fall", year=2008)
+    assert not release_year_mismatch("The Fall [1080p]", "The Fall", year=2008)
+    assert not release_year_mismatch(None, "The Fall", year=2008)
+    # год в самом названии не считается годом релиза
+    assert not release_year_mismatch(
+        "Blade Runner 2049 1080p", "Blade Runner 2049", year=2017
+    )
+    assert not release_year_mismatch("1917.2019.BDRip", "1917", year=2019)

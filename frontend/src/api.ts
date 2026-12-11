@@ -10,6 +10,9 @@ import type {
   SessionOut,
   TitleDetail,
   PersonPage,
+  PersonOut,
+  PersonFilmography,
+  PersonExtras,
   SettingsOut,
   MediaSettings,
   LibraryPage,
@@ -283,6 +286,18 @@ export const api = {
 
   person: (personId: number, page = 1) =>
     request<PersonPage>(`/api/people/${personId}?page=${page}&limit=42`),
+
+  // Страница персоны грузится тремя частями: шапка → карточки → Wikidata.
+  personHead: (personId: number) =>
+    request<PersonOut>(`/api/people/${personId}/head`),
+
+  personFilmography: (personId: number, page = 1, limit = 42) =>
+    request<PersonFilmography>(
+      `/api/people/${personId}/filmography?page=${page}&limit=${limit}`,
+    ),
+
+  personExtras: (personId: number) =>
+    request<PersonExtras>(`/api/people/${personId}/extras`),
 
   trending: (offset = 0, limit = 5, mediaType: "movie" | "tv" = "movie") =>
     request<Card[]>(

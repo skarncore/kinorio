@@ -191,3 +191,52 @@ def test_skips_folder_without_video_candidates():
 
     assert queue_import.import_unparsed(arr=client, now=100.0) == 0
     assert client.imported == []
+
+
+def test_skips_file_with_other_year_in_name():
+    """Подмена релиза: раздача «The Fall (2008)», а файл — Fall.2006."""
+
+    class Client(FakeRadarr):
+        def __init__(self, queue=None) -> None:
+            super().__init__(queue)
+            self.searched: list[int] = []
+
+        def search_movie(self, movie_id: int) -> None:
+            self.searched.append(movie_id)
+
+    record = _record(
+        outputPath="/downloads/The Fall (2008)/Fall.2006.BDRip.1080p.AV1.Opus.mkv",
+        movie={"id": 109, "title": "The Fall", "originalTitle": "The Fall", "year": 2008},
+    )
+    client = Client([record])
+
+    assert queue_import.import_unparsed(arr=client, now=100.0) == 0
+    assert client.imported == []
+    assert client.searched == [109]
+
+
+def test_imports_file_with_matching_year():
+    record = _record(
+        outputPath="/downloads/The Fall (2008)/The.Fall.2008.BDRip.1080p.mkv",
+        movie={"id": 109, "title": "The Fall", "originalTitle": "The Fall", "year": 2008},
+    )
+    client = FakeRadarr([record])
+
+    assert queue_import.import_unparsed(arr=client, now=100.0) == 1
+    assert client.imported[0][0]["path"].endswith("The.Fall.2008.BDRip.1080p.mkv")
+
+
+def test_imports_file_with_year_inside_title():
+    record = _record(
+        outputPath="/downloads/Blade Runner 2049 (2017)/Blade.Runner.2049.2017.BDRip.mkv",
+        movie={
+            "id": 109,
+            "title": "Бегущий по лезвию 2049",
+            "originalTitle": "Blade Runner 2049",
+            "year": 2017,
+        },
+    )
+    client = FakeRadarr([record])
+
+    assert queue_import.import_unparsed(arr=client, now=100.0) == 1
+    assert client.imported != []

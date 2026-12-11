@@ -422,6 +422,30 @@ def _years_in(title: str | None) -> set[int]:
     return {int(match.group(0)) for match in _YEAR_TOKEN.finditer(title or "")}
 
 
+def release_year_mismatch(
+    release_title: str | None, *names: str | None, year: int | None = None
+) -> bool:
+    """Год в имени релиза расходится с годом фильма больше чем на год.
+
+    Годы, входящие в само название («1917», «Blade Runner 2049»), не
+    считаются годом релиза. Если года в имени нет, сравнивать нечего —
+    расхождения нет.
+    """
+    if not year or not release_title:
+        return False
+    name_years: set[int] = set()
+    for name in names:
+        name_years |= _years_in(name)
+    release_years = _years_in(release_title) - name_years
+    try:
+        wanted = int(year)
+    except (TypeError, ValueError):
+        return False
+    return bool(release_years) and all(
+        abs(item - wanted) > 1 for item in release_years
+    )
+
+
 def is_relevant_release(
     release_title: str, *names: str | None, year: int | None = None
 ) -> bool:
@@ -458,15 +482,7 @@ def is_relevant_release(
     if not matched:
         return False
     if year:
-        name_years: set[int] = set()
-        for name in names:
-            name_years |= _years_in(name)
-        release_years = _years_in(release_title) - name_years
-        try:
-            wanted = int(year)
-        except (TypeError, ValueError):
-            return True
-        if release_years and all(abs(item - wanted) > 1 for item in release_years):
+        if release_year_mismatch(release_title, *names, year=year):
             return False
     return True
 

@@ -22,7 +22,7 @@ from ..cache import cache, make_key
 from ..config import get_settings
 from ..db import session_scope
 from ..models import Event, MediaRequest, Title
-from ..quality import parse_release_title
+from ..quality import parse_release_title, release_year_mismatch
 from ..utils import utcnow
 from . import packs
 from .radarr import radarr
@@ -103,6 +103,8 @@ def pick_release(
     min_seeders: int = 1,
     require_russian: bool = True,
     min_resolution: int = 1080,
+    year: int | None = None,
+    names: tuple[str | None, ...] = (),
 ) -> dict[str, Any] | None:
     """Выбрать конкретный релиз из выдачи Radarr.
 
@@ -110,6 +112,9 @@ def pick_release(
     fallback) релиз с русской озвучкой, отклонённый только по баллам →
     принятый любой → (fallback) любой, отклонённый только по баллам.
     Качество, размер и неизвестные фильмы не обходим никогда.
+
+    Если известен год фильма, одноимённый релиз другого года отбрасывается:
+    «The Fall (2006)» — не «Запределье» 2008 года.
     """
     usable = [
         release
@@ -118,6 +123,9 @@ def pick_release(
         and int(release.get("seeders") or 0) >= min_seeders
         and _plausible(release, min_resolution)
         and (not release.get("rejected") or _score_rejection_only(release))
+        and not release_year_mismatch(
+            str(release.get("title") or ""), *names, year=year
+        )
     ]
     accepted = [release for release in usable if not release.get("rejected")]
     if not require_russian:
@@ -148,6 +156,8 @@ def _grab_best(
     require_russian: bool = True,
     min_resolution: int = 1080,
     broad_fallback: bool = True,
+    year: int | None = None,
+    names: tuple[str | None, ...] = (),
 ) -> None:
     """Взять конкретный релиз, иначе — штатный широкий поиск.
 
@@ -175,6 +185,8 @@ def _grab_best(
             fallback_allowed=fallback_allowed,
             require_russian=require_russian,
             min_resolution=min_resolution,
+            year=year,
+            names=names,
         )
         if pick is None:
             break
@@ -516,7 +528,14 @@ def _consider_movie(
     min_resolution = quality_min_resolution(request.quality)
     if INLINE_GRAB:
         _grab_best(
-            client, movie_id, fallback_allowed, title.title, require_russian, min_resolution
+            client,
+            movie_id,
+            fallback_allowed,
+            title.title,
+            require_russian,
+            min_resolution,
+            year=title.year,
+            names=(title.title, title.original_title),
         )
     else:
         threading.Thread(
@@ -529,6 +548,10 @@ def _consider_movie(
                 require_russian,
                 min_resolution,
             ),
+            kwargs={
+                "year": title.year,
+                "names": (title.title, title.original_title),
+            },
             name="auto-grab",
             daemon=True,
         ).start()

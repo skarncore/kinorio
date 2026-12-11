@@ -85,6 +85,10 @@ final class TinyalsaAudioSink implements AudioSink {
     private boolean clockRunning;
     // PTS последнего буфера, отданного в FIFO: часы не должны убегать вперёд
     private long lastWrittenPtsUs;
+    // Копия буфера для штатного sink с LITTLE_ENDIAN. Хранится между
+    // вызовами: при недописанном буфере DefaultAudioSink требует тот же
+    // самый объект, а duplicate() каждый раз создаёт новый.
+    private ByteBuffer delegateBuffer;
 
     TinyalsaAudioSink(Context context, AudioSink delegate) {
         this.context = context;
@@ -437,11 +441,21 @@ final class TinyalsaAudioSink implements AudioSink {
             // duplicate() создаёт буфер с BIG_ENDIAN: DefaultAudioSink
             // проверяет порядок байт и падает на первом же буфере
             // (IllegalArgumentException, «Unexpected runtime error»).
-            ByteBuffer copy = buffer.duplicate().order(buffer.order());
+            // Копию держим между вызовами: если sink не дописал буфер, он
+            // требует тот же объект (checkArgument(inputBuffer == buffer)),
+            // а новый duplicate() на следующем вызове ломает это правило.
+            if (delegateBuffer == null) {
+                delegateBuffer = buffer.duplicate().order(buffer.order());
+            }
             try {
-                return delegate.handleBuffer(
-                        copy, presentationTimeUs, encodedAccessUnitCount);
+                boolean written = delegate.handleBuffer(
+                        delegateBuffer, presentationTimeUs, encodedAccessUnitCount);
+                if (written) {
+                    delegateBuffer = null;
+                }
+                return written;
             } catch (InitializationException | WriteException exc) {
+                delegateBuffer = null;
                 if (systemDataType == 0) {
                     throw exc;
                 }
@@ -737,6 +751,7 @@ final class TinyalsaAudioSink implements AudioSink {
     @Override
     public void flush() {
         clockRunning = false;
+        delegateBuffer = null;
         if (bitstream) {
             restartEngine();
         } else {
@@ -747,6 +762,7 @@ final class TinyalsaAudioSink implements AudioSink {
     @Override
     public void reset() {
         stopEngine();
+        delegateBuffer = null;
         delegate.reset();
     }
 

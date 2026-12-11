@@ -11,12 +11,17 @@ from __future__ import annotations
 import logging
 import re
 import time
+from pathlib import PurePosixPath
 from typing import Any
 
 from ..cache import cache, make_key
 from ..config import get_settings
 from ..db import session_scope
-from ..quality import resolution_from_size, size_contradicts_quality
+from ..quality import (
+    release_year_mismatch,
+    resolution_from_size,
+    size_contradicts_quality,
+)
 from . import notify
 from .radarr import radarr
 
@@ -189,6 +194,56 @@ def _guessed_quality_replacement(
     }
 
 
+def _file_year_mismatch(
+    record: dict[str, Any], file_item: dict[str, Any]
+) -> str | None:
+    """Имя файла, если его год не сходится с годом фильма.
+
+    Radarr ищет по имени раздачи и верит ей: под «The Fall (2008) [1080p]»
+    может лежать `Fall.2006.BDRip...`. Смотрим только имя файла: в пути
+    папка уже переименована Radarr и содержит правильный год.
+    """
+    movie = record.get("movie") or {}
+    name = PurePosixPath(str(file_item.get("path") or "")).name
+    if not name:
+        return None
+    if release_year_mismatch(
+        name,
+        movie.get("title"),
+        movie.get("originalTitle"),
+        year=movie.get("year"),
+    ):
+        return name
+    return None
+
+
+def _ask_another_release(
+    client: Any,
+    key: str,
+    movie_id: int,
+    text: str,
+    *log_args: Any,
+) -> None:
+    """Не импортировать файл, предупредить и один раз попросить другой релиз."""
+    marker = make_key("import-guard", key)
+    if cache.contains(marker):
+        return
+    cache.set("import-guard", marker, 1, GUARD_NOTICE_TTL)
+    log.warning(*log_args)
+    with session_scope() as db:
+        notify.send(
+            db,
+            user_id=get_settings().default_user_id,
+            kind="download_error",
+            text=text,
+            payload={"movie_id": movie_id},
+        )
+    try:
+        client.search_movie(movie_id)
+    except Exception:
+        log.warning("search after skipped import failed", exc_info=True)
+
+
 def import_unparsed(*, arr: Any | None = None, now: float | None = None) -> int:
     """Отдать Radarr файлы, которые он не смог разобрать.
 
@@ -217,6 +272,24 @@ def import_unparsed(*, arr: Any | None = None, now: float | None = None) -> int:
             continue
         files = _files(client, record)
         if not files:
+            continue
+        wrong_year = _file_year_mismatch(record, files[0])
+        if wrong_year:
+            # Подмена релиза: название раздачи с нужным годом, а файл — от
+            # другого фильма. В библиотеку такой файл не пускаем.
+            movie = record.get("movie") or {}
+            movie_id = int(files[0]["movieId"])
+            _recent[key] = stamp
+            _ask_another_release(
+                client,
+                key,
+                movie_id,
+                f"⚠️ Год в имени файла не совпадает: {wrong_year} "
+                f"(фильм {movie.get('year')}) — ищу другой релиз",
+                "unparsed import skipped: %s — год в имени не совпадает с %s",
+                files[0]["path"],
+                movie.get("year"),
+            )
             continue
         quality = _profile_mismatch(client, record, files[0].get("quality"))
         if quality:
