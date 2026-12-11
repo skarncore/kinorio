@@ -170,3 +170,53 @@ def test_http_client_cookie_reads_jar():
         assert client.cookie("http://other.local:8080", "SID") is None
     finally:
         client.close()
+
+
+class FakeAnonymousHttp:
+    """qBittorrent с bypass-аутентификацией: логин без Set-Cookie.
+
+    API при этом доступно без cookie — проверяем именно это.
+    """
+
+    def __init__(self, probe_status: int = 200) -> None:
+        self.probe_status = probe_status
+        self.calls: list[str] = []
+
+    def request(self, _service, method, url, **_kwargs):
+        self.calls.append(f"{method} {url}")
+        request = httpx.Request(method, url)
+        if url.endswith("/api/v2/app/version"):
+            return httpx.Response(self.probe_status, request=request)
+        return httpx.Response(204, request=request)
+
+    def cookie(self, _url, _needle):
+        return None
+
+
+def test_login_without_sid_works_when_auth_is_bypassed(monkeypatch):
+    """204 без Set-Cookie и API без cookie: работаем без SID, не падаем."""
+    fake = FakeAnonymousHttp(200)
+    monkeypatch.setattr(qbt, "get_http", lambda: fake)
+
+    assert _client()._login() == ""
+    assert any("app/version" in call for call in fake.calls)
+
+
+def test_login_without_sid_fails_when_api_needs_auth(monkeypatch):
+    fake = FakeAnonymousHttp(403)
+    monkeypatch.setattr(qbt, "get_http", lambda: fake)
+
+    with pytest.raises(qbt.UpstreamError):
+        _client()._login()
+
+
+def test_anonymous_login_is_cached(monkeypatch):
+    """Пустой SID кэшируется: иначе каждый вызов ходил бы в app/version."""
+    fake = FakeAnonymousHttp(200)
+    monkeypatch.setattr(qbt, "get_http", lambda: fake)
+    client = _client()
+
+    assert client._login() == ""
+    assert client._login() == ""
+    probes = [call for call in fake.calls if "app/version" in call]
+    assert len(probes) == 1

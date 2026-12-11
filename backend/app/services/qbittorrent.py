@@ -1,12 +1,15 @@
 from __future__ import annotations
 
 import json
+import logging
 import re
 import time
 from typing import Any
 
 from ..config import get_settings
 from ..http import UpstreamError, get_http
+
+log = logging.getLogger(__name__)
 
 PAUSED_STATES = {"pausedDL", "pausedUP", "stoppedDL", "stoppedUP"}
 
@@ -38,10 +41,30 @@ class QBittorrentClient:
         return self.settings.qbittorrent_url.rstrip("/")
 
     def _login(self) -> str:
+        """Cookie для API; пустая строка — сервер пускает без авторизации."""
         global _cookie, _cookie_at
         now = time.monotonic()
-        if _cookie and now - _cookie_at < _COOKIE_TTL:
+        if _cookie is not None and now - _cookie_at < _COOKIE_TTL:
             return _cookie
+        cookie = self._login_once()
+        if not cookie:
+            if not self._allows_anonymous():
+                raise UpstreamError("qbittorrent", "login returned no SID cookie")
+            # qBittorrent с bypass-аутентификацией (whitelist подсетей)
+            # отвечает 204 без Set-Cookie и пускает API без cookie. Падать
+            # здесь нельзя: иначе паки и управление загрузками ломаются на
+            # ровном месте, хотя сервер доступен.
+            log.info(
+                "qbittorrent: логин без SID, API доступен без cookie "
+                "(bypass-аутентификация)"
+            )
+            cookie = ""
+        _cookie = cookie
+        _cookie_at = now
+        return cookie
+
+    def _login_once(self) -> str | None:
+        """Одна попытка логина: Set-Cookie из ответа, затем общий jar."""
         response = get_http().request(
             "qbittorrent",
             "POST",
@@ -55,22 +78,44 @@ class QBittorrentClient:
         if response.status_code not in (200, 204):
             raise UpstreamError("qbittorrent", "login failed", status=response.status_code)
         # qBittorrent 5 names the cookie QBT_SID_<port>, older versions use SID.
-        cookie = ""
         for name, value in response.cookies.items():
             if "SID" in name.upper():
-                cookie = f"{name}={value}"
-                break
-        if not cookie:
-            # qBittorrent 5 отвечает 204 без Set-Cookie, если в запросе уже был
-            # живой SID: общий httpx-клиент хранит его в своём jar. Без этого
-            # fallback каждая перелогинка после истечения TTL падала с
-            # «login returned no SID cookie» до конца серверной сессии.
-            cookie = get_http().cookie(self._base(), "SID") or ""
-        if not cookie:
-            raise UpstreamError("qbittorrent", "login returned no SID cookie")
-        _cookie = cookie
-        _cookie_at = now
-        return cookie
+                return f"{name}={value}"
+        # qBittorrent 5 отвечает 204 без Set-Cookie, если в запросе уже был
+        # живой SID: общий httpx-клиент хранит его в своём jar. Без этого
+        # fallback каждая перелогинка после истечения TTL падала с
+        # «login returned no SID cookie» до конца серверной сессии.
+        cookie = get_http().cookie(self._base(), "SID") or ""
+        if cookie:
+            return cookie
+        log.warning(
+            "qbittorrent: логин вернул %s без Set-Cookie, в jar нет SID",
+            response.status_code,
+        )
+        return None
+
+    def _allows_anonymous(self) -> bool:
+        """Пускает ли qBittorrent API без cookie (bypass-аутентификация)."""
+        try:
+            response = get_http().request(
+                "qbittorrent",
+                "GET",
+                f"{self._base()}/api/v2/app/version",
+                timeout=5,
+            )
+        except UpstreamError:
+            return False
+        return response.status_code == 200
+
+    def _auth_headers(self, *, referer: bool = False) -> dict[str, str]:
+        """Заголовки для API: cookie, если он есть, и Referer для POST."""
+        cookie = self._login()
+        headers: dict[str, str] = {}
+        if cookie:
+            headers["Cookie"] = cookie
+        if referer:
+            headers["Referer"] = self._base()
+        return headers
 
     def _post(self, path: str, data: dict[str, Any]) -> None:
         response = get_http().request(
@@ -78,7 +123,7 @@ class QBittorrentClient:
             "POST",
             f"{self._base()}{path}",
             data=data,
-            headers={"Cookie": self._login(), "Referer": self._base()},
+            headers=self._auth_headers(referer=True),
         )
         if response.status_code not in (200, 204):
             # qBittorrent отвечает 415 «Fails.» и текстом причины: без тела
@@ -112,7 +157,7 @@ class QBittorrentClient:
         prefs = get_http().get_json(
             "qbittorrent",
             f"{self._base()}/api/v2/app/preferences",
-            headers={"Cookie": self._login()},
+            headers=self._auth_headers(),
         )
         return {
             "download": int(prefs.get("dl_limit") or 0),
@@ -125,7 +170,7 @@ class QBittorrentClient:
         data = get_http().get_json(
             "qbittorrent",
             f"{self._base()}/api/v2/torrents/info",
-            headers={"Cookie": self._login()},
+            headers=self._auth_headers(),
         )
         return {
             str(item.get("hash") or "").lower(): item
@@ -169,7 +214,7 @@ class QBittorrentClient:
             "POST",
             f"{self._base()}/api/v2/torrents/add",
             data=data,
-            headers={"Cookie": self._login(), "Referer": self._base()},
+            headers=self._auth_headers(referer=True),
         )
         added = self._parse_add(response)
         if added:
@@ -219,7 +264,7 @@ class QBittorrentClient:
                     "application/x-bittorrent",
                 )
             },
-            headers={"Cookie": self._login(), "Referer": self._base()},
+            headers=self._auth_headers(referer=True),
         )
         return self._parse_add(response)
 
@@ -263,7 +308,7 @@ class QBittorrentClient:
             "GET",
             f"{self._base()}/api/v2/log/main",
             params={"last_known_id": -1},
-            headers={"Cookie": self._login(), "Referer": self._base()},
+            headers=self._auth_headers(referer=True),
         )
         if not response.content:
             return []
@@ -280,7 +325,7 @@ class QBittorrentClient:
             "qbittorrent",
             f"{self._base()}/api/v2/torrents/files",
             params={"hash": torrent_hash},
-            headers={"Cookie": self._login()},
+            headers=self._auth_headers(),
         )
         return [item for item in data if isinstance(item, dict)] if isinstance(data, list) else []
 

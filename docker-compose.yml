@@ -71,6 +71,9 @@ services:
       # общий том: кэш постеров и файловая блокировка проходов
       DATA_DIR: /data
       HOST: 0.0.0.0
+      # Планировщик живёт только в контейнере worker: иначе каждая задача
+      # выполняется дважды, если в .env стоит ENABLE_WORKER=true.
+      ENABLE_WORKER: "false"
     volumes:
       - cinepick-data:/data
     expose:
