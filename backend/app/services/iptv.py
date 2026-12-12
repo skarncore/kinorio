@@ -780,7 +780,9 @@ def _clean_catalog_channel(channel: Channel) -> Channel:
 
 def _catalog_channels() -> list[Channel]:
     settings = get_settings()
-    if not settings.iptv_catalog_enabled:
+    # Как и провайдерский плейлист, в mock-режиме каталог берём из фикстур:
+    # флаг отключает реальные внешние адреса, а не демо-данные.
+    if not settings.is_mock and not settings.iptv_catalog_enabled:
         return []
 
     def load() -> list[dict[str, Any]]:

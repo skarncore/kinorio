@@ -72,7 +72,7 @@ describe("sortStreams", () => {
 describe("hostOf", () => {
   it("выделяет хост, чтобы отличать варианты одного CDN", () => {
     expect(hostOf("https://cdn.ntv.ru/ntv1/playlist.m3u8")).toBe("cdn.ntv.ru");
-    expect(hostOf("http://31.148.5.241/kanal_4/index.m3u8")).toBe("31.148.5.241");
+    expect(hostOf("http://192.0.2.241/kanal_4/index.m3u8")).toBe("192.0.2.241");
     expect(hostOf("not a url")).toBe("");
   });
 });

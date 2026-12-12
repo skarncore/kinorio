@@ -52,7 +52,7 @@ export default function SettingsPage() {
   const [iptvDraft, setIptvDraft] = useState<IptvDraft>({
     playlist_url: "",
     epg_url: "",
-    catalog_enabled: true,
+    catalog_enabled: false,
   });
   const [savingIptv, setSavingIptv] = useState(false);
   const [iptvCheck, setIptvCheck] = useState<IptvCheckState | null>(null);

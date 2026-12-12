@@ -215,20 +215,22 @@ class Settings(BaseSettings):
     # Время суточной перепроверки висящих заявок, московское (HH:MM).
     pending_recheck_time: str = "05:00"
     # IPTV: плейлист провайдера и программа передач (XMLTV).
+    # Предзаполненных источников нет: пока пользователь не укажет плейлист,
+    # раздел «ТВ» показывает только подсказку.
     iptv_playlist_url: str = ""
-    iptv_epg_url: str = "https://www.teleguide.info/download/new3/xmltv.xml.gz"
+    iptv_epg_url: str = ""
     # IPTV-прокси: сегменты 4K бывают 18–20 МБ
     iptv_max_segment_bytes: int = 64 * 1024 * 1024
     iptv_max_manifest_bytes: int = 2 * 1024 * 1024
     iptv_channels_ttl: int = 86400
     iptv_epg_ttl: int = 43200
     # Открытый каталог iptv-org: публичные ссылки каналов, не проверены.
-    iptv_catalog_enabled: bool = True
+    # Выключен по умолчанию — публичная сборка не тащит чужие адреса.
+    iptv_catalog_enabled: bool = False
     iptv_catalog_url: str = "https://iptv-org.github.io/iptv/countries/ru.m3u"
     iptv_catalog_ttl: int = 21600
-    iptv_free_tv_url: str = (
-        "https://raw.githubusercontent.com/Free-TV/IPTV/master/lists/russia.md"
-    )
+    # Список Free-TV (федеральные каналы с открытых CDN). Пусто — не загружаем.
+    iptv_free_tv_url: str = ""
     iptv_free_tv_ttl: int = 86400
     # Явно разрешённые хосты для IPTV-прокси (локальный плейлист провайдера):
     # список через запятую, например "iptv.local,192.0.2.10".

@@ -325,7 +325,7 @@ def test_stream_permission_classification():
         "https://live.smotrim.ru/vgtrk/0/russia1-hd/index.m3u8", "free-tv"
     ) == ("official_web_player", "https://smotrim.ru/")
     assert iptv._permission(
-        "http://31.148.5.241/kanal_1/index.m3u8", "catalog"
+        "http://192.0.2.241/kanal_1/index.m3u8", "catalog"
     ) == ("public_catalog", None)
     assert iptv._permission("https://example.com/a.m3u8", "provider") == (
         "user_playlist",
