@@ -28,6 +28,11 @@ def cached_check(media_type: str, tmdb_id: int) -> dict[str, Any] | None:
     return value if isinstance(value, dict) else None
 
 
+def drop_cached_check(media_type: str, tmdb_id: int) -> None:
+    """Сбросить суточный кэш проверки: следующий проход ищет заново."""
+    cache.delete(_key(media_type, tmdb_id))
+
+
 _inflight: set[tuple[str, int]] = set()
 _inflight_lock = threading.Lock()
 

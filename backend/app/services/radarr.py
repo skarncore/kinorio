@@ -128,24 +128,31 @@ class RadarrClient:
             headers=self._headers,
         )
 
-    def queue(self) -> list[dict[str, Any]]:
+    def _load_queue(self) -> list[dict[str, Any]]:
         if self.mock or not self.enabled:
             return []
+        data = get_http().get_json(
+            "radarr",
+            f"{self.settings.radarr_url.rstrip('/')}/api/v3/queue",
+            params={
+                "pageSize": 100,
+                "includeMovie": "true",
+                "includeUnknownMovieItems": "false",
+            },
+            headers=self._headers,
+        )
+        return data.get("records", []) if isinstance(data, dict) else []
 
-        def load() -> list[dict[str, Any]]:
-            data = get_http().get_json(
-                "radarr",
-                f"{self.settings.radarr_url.rstrip('/')}/api/v3/queue",
-                params={
-                    "pageSize": 100,
-                    "includeMovie": "true",
-                    "includeUnknownMovieItems": "false",
-                },
-                headers=self._headers,
-            )
-            return data.get("records", []) if isinstance(data, dict) else []
+    def queue(self) -> list[dict[str, Any]]:
+        return list(memoized("radarr:queue", 15, self._load_queue))
 
-        return list(memoized("radarr:queue", 15, load))
+    def queue_fresh(self) -> list[dict[str, Any]]:
+        """Очередь без 15-секундного кэша.
+
+        Нужна сразу после захвата: кэш мог быть заполнен до него, и тогда
+        подтверждение «раздача в очереди» было бы ложным.
+        """
+        return self._load_queue()
 
     def imported_history(self) -> list[dict[str, Any]]:
         if self.mock or not self.enabled:

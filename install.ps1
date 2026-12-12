@@ -41,16 +41,51 @@ function New-Fernet {
     return [Convert]::ToBase64String($bytes).Replace("+", "-").Replace("/", "_")
 }
 
+$Script:EnvPath = Join-Path (Get-Location) ".env"
+$Script:EnvLines = $null
+
+function Reset-EnvCache {
+    $Script:EnvLines = $null
+}
+
+# .env читается один раз за запуск: Get-Content на каждом ключе (35+ раз)
+# медленно отдаёт файл антивирусу и после сборки контейнеров падал с
+# OutOfMemoryException прямо посреди установки.
+function Get-EnvLines {
+    if ($null -ne $Script:EnvLines) { return $Script:EnvLines }
+    $path = $Script:EnvPath
+    $Script:EnvLines = @()
+    if (-not (Test-Path -LiteralPath $path)) { return $Script:EnvLines }
+    $item = Get-Item -Force -LiteralPath $path
+    if ($item.PSIsContainer) {
+        throw "Вместо файла .env найдена папка: $path. Удалите её и запустите установщик снова."
+    }
+    if ($item.Length -gt 1MB) {
+        throw "Файл .env неожиданно большой ($($item.Length) байт): $path. Удалите его и запустите установщик снова."
+    }
+    try {
+        $Script:EnvLines = @([IO.File]::ReadAllLines($path))
+    } catch {
+        # Занятый антивирусом или повреждённый файл не должен срывать
+        # установку: начинаем .env заново.
+        Write-Warning "Не удалось прочитать .env ($($_.Exception.Message)). Файл будет создан заново."
+        $Script:EnvLines = @()
+    }
+    return $Script:EnvLines
+}
+
 function Set-Env([string]$key, [string]$value) {
-    $path = Join-Path (Get-Location) ".env"
-    if (Test-Path $path) {
+    $path = $Script:EnvPath
+    if (Test-Path -LiteralPath $path) {
         # .env.example с сетевой шары приходит скрытым/read-only; на скрытый
         # файл WriteAllLines падает с UnauthorizedAccess, поэтому снимаем
         # атрибуты целиком.
-        (Get-Item -Force $path).Attributes = [IO.FileAttributes]::Normal
+        (Get-Item -Force -LiteralPath $path).Attributes = [IO.FileAttributes]::Normal
     }
-    $lines = @(Get-Content $path | Where-Object { $_ -notmatch "^$key=" })
+    $pattern = "^$([regex]::Escape($key))="
+    $lines = @(Get-EnvLines | Where-Object { $_ -notmatch $pattern })
     $lines += "$key=$value"
+    $Script:EnvLines = $lines
     [IO.File]::WriteAllLines($path, $lines, (New-Object Text.UTF8Encoding($false)))
 }
 
@@ -131,6 +166,7 @@ if (Test-Path .env) {
 }
 Copy-Item .env.example .env -Force
 (Get-Item -Force .env).Attributes = [IO.FileAttributes]::Normal
+Reset-EnvCache
 $ProjectName = if ($env:COMPOSE_PROJECT_NAME) { $env:COMPOSE_PROJECT_NAME } else { "cinepick" }
 Set-Env COMPOSE_PROJECT_NAME $ProjectName
 Set-Env APP_NAME CinePick
@@ -259,7 +295,7 @@ if ($Update) {
     if (-not (Test-Path .env)) { Write-Error ".env не найден — выполните установку без -Update." }
     Write-Host "Пересобираю и перезапускаю CinePick…"
     if (-not $env:WEB_PORT) {
-        $envWebLine = Get-Content .env | Where-Object { $_ -match '^WEB_PORT=' } | Select-Object -Last 1
+        $envWebLine = Get-EnvLines | Where-Object { $_ -match '^WEB_PORT=' } | Select-Object -Last 1
         if ($envWebLine) { $WebPort = [int](($envWebLine -split '=', 2)[1]) }
     }
     Invoke-Compose ($composeArgs + @("--profile", "companions", "--profile", "extras", "--profile", "worker", "up", "-d", "--build"))

@@ -193,6 +193,8 @@ def test_auto_search_keeps_known_quality_on_radarr(db, monkeypatch):
     monkeypatch.setattr(auto_search, "get_settings", lambda: FakeSettings())
     monkeypatch.setattr(auto_search, "radarr", lambda: client)
     monkeypatch.setattr(auto_search, "_take_slot", lambda _interval: True)
+    # захват идёт в фоне; в тесте ждём его синхронно
+    monkeypatch.setattr(auto_search, "INLINE_GRAB", True)
 
     started = auto_search._consider_movie(
         db,

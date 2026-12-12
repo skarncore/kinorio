@@ -327,6 +327,54 @@ def test_pick_release_falls_back_to_manual_russian():
     assert pick_release(releases, fallback_allowed=False) is None
 
 
+def test_pick_release_takes_russian_title_without_fallback():
+    """Русская озвучка вне списка студий не должна ждать fallback."""
+    from app.services.auto_search import pick_release
+
+    releases = [
+        {
+            "rejected": True,
+            "downloadAllowed": True,
+            "seeders": 5,
+            "customFormatScore": 0,
+            "qualityWeight": 20,
+            "title": "Dolores Claiborne (1995) [BDRip 1080p] [MVO]",
+        },
+        {
+            "rejected": False,
+            "downloadAllowed": True,
+            "seeders": 50,
+            "customFormatScore": 0,
+            "qualityWeight": 60,
+            "title": "Dolores.Claiborne.1995.1080p.WEB-DL",
+        },
+    ]
+    pick = pick_release(
+        releases,
+        fallback_allowed=False,
+        year=1995,
+        names=("Долорес Клэйборн", "Dolores Claiborne"),
+    )
+    assert pick is not None and pick["qualityWeight"] == 20
+
+
+def test_pick_release_english_score_only_still_needs_fallback():
+    from app.services.auto_search import pick_release
+
+    releases = [
+        {
+            "rejected": True,
+            "downloadAllowed": True,
+            "seeders": 10,
+            "customFormatScore": 0,
+            "qualityWeight": 30,
+            "title": "Dolores.Claiborne.1995.1080p.WEB-DL",
+        },
+    ]
+    assert pick_release(releases, fallback_allowed=False, year=1995) is None
+    assert pick_release(releases, fallback_allowed=True, year=1995) is not None
+
+
 def test_pick_release_skips_dead_and_unavailable():
     from app.services.auto_search import pick_release
 
@@ -368,6 +416,89 @@ def test_movie_grabs_concrete_release(db, monkeypatch):
     assert started is True
     assert radarr.grabbed == [("abc", 15)]
     assert radarr.searched == []
+
+
+class TrackingRadarr(FakeRadarr):
+    """Radarr, у которого очередь можно проверить сразу после захвата."""
+
+    def __init__(self, *, tracked: bool) -> None:
+        super().__init__()
+        self.tracked = tracked
+        self.queue_reads = 0
+
+    def queue_fresh(self) -> list[dict]:
+        self.queue_reads += 1
+        return [{"movieId": 7}] if self.tracked else []
+
+
+def _release(guid: str) -> dict:
+    return {
+        "guid": guid,
+        "indexerId": 15,
+        "rejected": False,
+        "downloadAllowed": True,
+        "seeders": 5,
+        "customFormatScore": 100,
+        "qualityWeight": 40,
+        "title": f"The Lord of the Rings {guid}",
+    }
+
+
+def test_grab_confirms_download_in_queue(monkeypatch):
+    from app.services import auto_search
+
+    monkeypatch.setattr(auto_search, "GRAB_CONFIRM_SECONDS", 0)
+    radarr = TrackingRadarr(tracked=True)
+    radarr.releases = [_release("abc")]
+
+    result = auto_search._grab_best(radarr, 7, False, "Фильм")
+
+    assert result.ok and result.confirmed and not result.searched
+    assert radarr.grabbed == [("abc", 15)]
+    assert radarr.searched == []
+
+
+def test_grab_retries_when_release_not_in_queue(monkeypatch):
+    from app.services import auto_search
+
+    monkeypatch.setattr(auto_search, "GRAB_CONFIRM_SECONDS", 0)
+    radarr = TrackingRadarr(tracked=False)
+    radarr.releases = [_release("abc"), _release("def")]
+
+    result = auto_search._grab_best(radarr, 7, False, "Фильм")
+
+    # qBittorrent отклонил обе раздачи — пробуем следующую, потом широкий поиск
+    assert [guid for guid, _ in radarr.grabbed] == ["abc", "def"]
+    assert result.ok and result.searched and not result.confirmed
+    assert result.attempts == 2
+
+
+def test_grab_failure_is_visible_in_diagnostics(db, monkeypatch):
+    from app.models import IndexerEvent
+    from app.services import auto_search
+
+    _seed(db)
+    radarr = TrackingRadarr(tracked=False)
+    radarr.releases = [_release("abc")]
+    monkeypatch.setattr(auto_search, "get_settings", lambda: FakeSettings())
+    monkeypatch.setattr(auto_search, "radarr", lambda: radarr)
+    monkeypatch.setattr(auto_search, "INLINE_GRAB", True)
+    monkeypatch.setattr(auto_search, "GRAB_CONFIRM_SECONDS", 0)
+
+    started = auto_search.consider(
+        media_type="movie",
+        tmdb_id=120,
+        release_title="The.Lord.of.the.Rings.2001.1080p.WEB-DL",
+        releases=[{"title": "The.Lord.of.the.Rings.2001.1080p.WEB-DL"}],
+    )
+
+    assert started is True
+    event = db.query(IndexerEvent).filter_by(reason_code="download_failed").one()
+    assert event.stage == "grab"
+    assert "409" in (event.message or "")
+    request_event = db.query(Event).order_by(Event.created_at.desc()).first()
+    assert request_event is not None
+    assert request_event.payload_json.get("grab") in ("search", "failed")
 
 
 def test_consider_force_bypasses_cooldown(db, monkeypatch):

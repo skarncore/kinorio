@@ -13,6 +13,7 @@ import random
 import re
 import threading
 import time
+from dataclasses import dataclass
 from datetime import timedelta
 from typing import Any
 
@@ -43,6 +44,12 @@ RU_SCORE = 100
 # Минимальный правдоподобный размер релиза, ГиБ. Трекеры врут в названии:
 # «BDRip 2160p» на 1.5 ГБ — это 480p, и Radarr, поверив названию, качает его.
 MIN_SIZE_GIB = {2160: 4.0, 1080: 0.8, 720: 0.4}
+
+# Подтверждение захвата: Radarr отвечает 201 даже когда qBittorrent отклонил
+# раздачу (409 — дубликат с тем же именем). Поэтому после захвата коротко
+# опрашиваем очередь: появилась запись с movieId — раздача принята.
+GRAB_CONFIRM_SECONDS = 10.0
+GRAB_CONFIRM_INTERVAL = 1.5
 
 
 def _resolution_of(release: dict[str, Any]) -> int:
@@ -96,6 +103,16 @@ def _score_rejection_only(release: dict[str, Any]) -> bool:
     )
 
 
+def _russian_audio(release: dict[str, Any]) -> bool:
+    """Русская дорожка по названию релиза.
+
+    Custom Format мог её не распознать (студии нет в списке настроек), но
+    маркер «MVO/DVO/Дубляж» в названии — тот же признак языка. Это не
+    fallback на английский: язык релиза остаётся русским.
+    """
+    return parse_release_title(str(release.get("title") or "")).audio_language == "ru"
+
+
 def pick_release(
     releases: list[dict[str, Any]],
     *,
@@ -108,10 +125,14 @@ def pick_release(
 ) -> dict[str, Any] | None:
     """Выбрать конкретный релиз из выдачи Radarr.
 
-    Порядок: принятый профилем с русской озвучкой → (если прошло окно
-    fallback) релиз с русской озвучкой, отклонённый только по баллам →
-    принятый любой → (fallback) любой, отклонённый только по баллам.
-    Качество, размер и неизвестные фильмы не обходим никогда.
+    Порядок: принятый профилем с русской озвучкой → русский по названию,
+    отклонённый только по баллам → принятый любой → (если прошло окно
+    fallback) любой, отклонённый только по баллам. Качество, размер и
+    неизвестные фильмы не обходим никогда.
+
+    Русский релиз, отклонённый только по баллам CF, берём сразу, не дожидаясь
+    fallback: иначе фильмы со студией вне списка висят в «searching» вечно,
+    хотя русская озвучка в раздаче есть.
 
     Если известен год фильма, одноимённый релиз другого года отбрасывается:
     «The Fall (2006)» — не «Запределье» 2008 года.
@@ -134,18 +155,73 @@ def pick_release(
         # unusable здесь уже отсеян по качеству/размеру/сидам.
         return max(usable, key=_release_rank) if usable else None
     russian = [release for release in usable if _release_rank(release)[0] >= RU_SCORE]
+    russian_by_title = [release for release in usable if _russian_audio(release)]
     pools = [
         [release for release in accepted if _release_rank(release)[0] >= RU_SCORE],
+        russian_by_title,
+        accepted,
     ]
     if fallback_allowed:
         pools.append(russian)
-    pools.append(accepted)
-    if fallback_allowed:
         pools.append(usable)
     for pool in pools:
         if pool:
             return max(pool, key=_release_rank)
     return None
+
+
+@dataclass
+class GrabResult:
+    """Итог захвата: отправлено, подтверждено очередью, нужен ли резерв."""
+
+    ok: bool
+    release: str | None = None
+    confirmed: bool = False
+    unconfirmed: bool = False
+    searched: bool = False
+    attempts: int = 0
+
+
+def _queue_movie_ids(records: list[dict[str, Any]]) -> set[int]:
+    ids: set[int] = set()
+    for record in records:
+        raw = record.get("movieId")
+        movie = record.get("movie")
+        if raw is None and isinstance(movie, dict):
+            raw = movie.get("id")
+        try:
+            ids.add(int(raw))
+        except (TypeError, ValueError):
+            continue
+    return ids
+
+
+def _wait_tracked(
+    loader: Any,
+    movie_id: int,
+    *,
+    timeout: float | None = None,
+    interval: float | None = None,
+) -> bool | None:
+    """Дождаться записи в очереди. None — очередь прочитать не удалось."""
+    if timeout is None:
+        timeout = GRAB_CONFIRM_SECONDS
+    if interval is None:
+        interval = GRAB_CONFIRM_INTERVAL
+    deadline = time.monotonic() + max(0.0, timeout)
+    seen = False
+    while True:
+        try:
+            if int(movie_id) in _queue_movie_ids(loader()):
+                return True
+            seen = True
+        except Exception:
+            log.warning(
+                "radarr queue check failed for movie %s", movie_id, exc_info=True
+            )
+        if time.monotonic() >= deadline:
+            return False if seen else None
+        time.sleep(interval)
 
 
 def _grab_best(
@@ -158,8 +234,8 @@ def _grab_best(
     broad_fallback: bool = True,
     year: int | None = None,
     names: tuple[str | None, ...] = (),
-) -> None:
-    """Взять конкретный релиз, иначе — штатный широкий поиск.
+) -> GrabResult:
+    """Взять конкретный релиз и убедиться, что он попал в очередь.
 
     `broad_fallback=False` — второй поиск в Radarr не запускать: ночной
     проход апгрейдов уже получил выдачу индексаторов, и повторный запрос
@@ -171,9 +247,11 @@ def _grab_best(
         log.warning("radarr release list failed for %s", label, exc_info=True)
         releases = []
     # Захват может упереться в дубликат торрента (qBittorrent отвечает 409,
-    # если раздача уже лежит в клиенте): пробуем следующий релиз из выдачи,
-    # а не сдаёмся после первого.
+    # если раздача уже лежит в клиенте). Radarr при этом отвечает 201 и пишет
+    # grabbed, поэтому проверяем очередь и пробуем следующий релиз.
+    confirmed_queue = getattr(client, "queue_fresh", None)
     tried: set[str] = set()
+    attempts = 0
     for _attempt in range(3):
         pool = [
             release
@@ -190,33 +268,70 @@ def _grab_best(
         )
         if pick is None:
             break
+        guid = str(pick.get("guid") or "")
+        title = str(pick.get("title") or "")
+        if not guid:
+            break
         try:
-            client.grab_release(
-                str(pick.get("guid") or ""), int(pick.get("indexerId") or 0)
-            )
-            log.info(
-                "auto grab → radarr: %s (%s, score %s)",
-                label,
-                str(pick.get("title") or "")[:80],
-                pick.get("customFormatScore"),
-            )
-            return
+            client.grab_release(guid, int(pick.get("indexerId") or 0))
         except Exception:
-            tried.add(str(pick.get("guid") or ""))
+            tried.add(guid)
             log.warning(
                 "radarr grab failed for %s (релиз %s, попытка %s)",
                 label,
-                str(pick.get("title") or "")[:60],
+                title[:60],
                 _attempt + 1,
                 exc_info=True,
             )
+            continue
+        attempts += 1
+        if callable(confirmed_queue):
+            tracked = _wait_tracked(confirmed_queue, movie_id)
+        else:
+            # тестовый клиент без очереди: считаем захват принятым
+            tracked = True
+        if tracked is None:
+            log.warning(
+                "auto grab → radarr: %s (%s), очередь недоступна — не подтверждено",
+                label,
+                title[:80],
+            )
+            return GrabResult(
+                ok=True,
+                release=title,
+                unconfirmed=True,
+                attempts=attempts,
+            )
+        if tracked:
+            log.info(
+                "auto grab → radarr: %s (%s, score %s)",
+                label,
+                title[:80],
+                pick.get("customFormatScore"),
+            )
+            return GrabResult(
+                ok=True,
+                release=title,
+                confirmed=True,
+                attempts=attempts,
+            )
+        tried.add(guid)
+        log.warning(
+            "radarr grab not tracked for %s (релиз %s, попытка %s): "
+            "qBittorrent мог отклонить добавление",
+            label,
+            title[:60],
+            _attempt + 1,
+        )
     if not broad_fallback:
-        return
+        return GrabResult(ok=False, attempts=attempts)
     try:
         client.search_movie(movie_id)
         log.info("auto search → radarr: %s (кандидатов нет, широкий поиск)", label)
+        return GrabResult(ok=True, searched=True, attempts=attempts)
     except Exception:
         log.warning("radarr search failed for %s", label, exc_info=True)
+        return GrabResult(ok=False, attempts=attempts)
 
 
 _RU_SEASON = re.compile(r"(?:сезон|season)\s*(\d{1,2})", re.IGNORECASE)
@@ -327,6 +442,7 @@ def _event(
     release_title: str,
     pack: bool = False,
     manual: bool = False,
+    grab: str = "tracked",
 ) -> None:
     db.add(
         Event(
@@ -338,11 +454,112 @@ def _event(
                 "season": season,
                 "pack": pack,
                 "manual": manual,
+                "grab": grab,
                 "release": release_title[:200],
             },
         )
     )
     db.commit()
+
+
+def _report_grab(
+    result: GrabResult,
+    *,
+    request_id: str,
+    release_title: str,
+    cooldown_hours: int,
+    db: Any | None = None,
+) -> None:
+    """Записать итог захвата: событие заявки и диагностику ошибки.
+
+    Успех — только подтверждённая очередь. Если qBittorrent отклонил
+    добавление (409), заявка получает видимую причину в «Почему не
+    скачалось?», а суточный кэш проверки сбрасывается: следующий проход
+    ищет заново, а не повторяет ту же раздачу.
+    """
+    if db is None:
+        with session_scope() as session:
+            _report_grab(
+                result,
+                request_id=request_id,
+                release_title=release_title,
+                cooldown_hours=cooldown_hours,
+                db=session,
+            )
+        return
+    request = db.get(MediaRequest, request_id)
+    if request is None:
+        return
+    if result.confirmed:
+        grab = "tracked"
+    elif result.unconfirmed:
+        grab = "unconfirmed"
+    elif result.searched:
+        grab = "search"
+    else:
+        grab = "failed"
+    _event(
+        db,
+        request,
+        app="radarr",
+        season=None,
+        release_title=result.release or release_title,
+        grab=grab,
+    )
+    _mark_done(request.id, cooldown_hours)
+    title = db.get(Title, request.title_id)
+    if title is None:
+        return
+    from . import diagnostics
+
+    if result.confirmed:
+        diagnostics.resolve_title(db, title.tmdb_id, title.media_type, stage="grab")
+        return
+    if result.unconfirmed:
+        # очередь не читается: обвинять qBittorrent не в чем
+        return
+    from .release_checks import drop_cached_check
+
+    if result.attempts:
+        diagnostics.record_event(
+            db,
+            tmdb_id=title.tmdb_id,
+            media_type=title.media_type,
+            title_name=title.title,
+            stage="grab",
+            reason_code="download_failed",
+            message=(
+                "Radarr принял команду, но раздача не появилась в очереди: "
+                "qBittorrent отклонил добавление (частый случай — дубликат "
+                "с тем же именем, ответ 409)."
+            ),
+            details={
+                "release": result.release or release_title,
+                "attempts": result.attempts,
+            },
+        )
+    drop_cached_check(title.media_type, int(title.tmdb_id))
+
+
+def _grab_and_report(
+    request_id: str,
+    release_title: str,
+    cooldown_hours: int,
+    grab_args: tuple[Any, ...],
+    grab_kwargs: dict[str, Any],
+) -> None:
+    """Фоновый захват: событие пишем только по фактическому результату."""
+    try:
+        result = _grab_best(*grab_args, **grab_kwargs)
+    except Exception:
+        log.warning("auto grab crashed for request %s", request_id, exc_info=True)
+        return
+    _report_grab(
+        result,
+        request_id=request_id,
+        release_title=release_title,
+        cooldown_hours=cooldown_hours,
+    )
 
 
 def _manual_candidates(
@@ -526,37 +743,37 @@ def _consider_movie(
     # в названии нет — требовать его значит не скачать фильм никогда
     require_russian = str(title.original_language or "").lower() != "ru"
     min_resolution = quality_min_resolution(request.quality)
+    grab_args = (client, movie_id, fallback_allowed, title.title)
+    grab_kwargs = {
+        "require_russian": require_russian,
+        "min_resolution": min_resolution,
+        "year": title.year,
+        "names": (title.title, title.original_title),
+    }
     if INLINE_GRAB:
-        _grab_best(
-            client,
-            movie_id,
-            fallback_allowed,
-            title.title,
-            require_russian,
-            min_resolution,
-            year=title.year,
-            names=(title.title, title.original_title),
+        result = _grab_best(*grab_args, **grab_kwargs)
+        _report_grab(
+            result,
+            request_id=request.id,
+            release_title=release_title,
+            cooldown_hours=settings.auto_search_cooldown_hours,
+            db=db,
         )
     else:
+        # пока фоновый захват идёт, повторный consider не должен стартовать
+        mark_search(request.id)
         threading.Thread(
-            target=_grab_best,
+            target=_grab_and_report,
             args=(
-                client,
-                movie_id,
-                fallback_allowed,
-                title.title,
-                require_russian,
-                min_resolution,
+                request.id,
+                release_title,
+                settings.auto_search_cooldown_hours,
+                grab_args,
+                grab_kwargs,
             ),
-            kwargs={
-                "year": title.year,
-                "names": (title.title, title.original_title),
-            },
             name="auto-grab",
             daemon=True,
         ).start()
-    _mark_done(request.id, settings.auto_search_cooldown_hours)
-    _event(db, request, app="radarr", season=None, release_title=release_title)
     log.info("auto search → radarr: %s (%s)", title.title, release_title[:80])
     return True
 
