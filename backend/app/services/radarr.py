@@ -203,10 +203,11 @@ class RadarrClient:
     def download_transition(self, download_id: str) -> dict[str, Any] | None:
         """Что стало с файлом при импорте: качество и была ли замена.
 
-        Radarr при апгрейде сначала удаляет старый файл (`movieFileDeleted`),
-        потом импортирует новый. Для фильма, который уже лежал в медиатеке,
-        это не «добавлено», а «обновлено качество» — уведомление должно
-        отличаться. `None` — историю прочитать не удалось.
+        Radarr при апгрейде сначала удаляет старый файл (`movieFileDeleted`
+        с `reason: Upgrade`), потом импортирует новый. У события удаления
+        `downloadId` пустой, поэтому искать надо по `movieId`, который
+        берём из записи импорта. Для фильма, который уже лежал в медиатеке,
+        это не «добавлено», а «обновлено качество».
         """
         wanted = download_id_key(download_id)
         if self.mock or not self.enabled or not wanted:
@@ -217,34 +218,59 @@ class RadarrClient:
                 f"{self.settings.radarr_url.rstrip('/')}/api/v3/history",
                 params={
                     "downloadId": wanted,
+                    "eventType": 3,
+                    "pageSize": 1,
+                    "includeMovie": "true",
+                },
+                headers=self._headers,
+            )
+            records = (data or {}).get("records") or []
+            if not records:
+                return None
+            imported = records[0]
+            quality = self._quality_name(imported)
+            movie_id = imported.get("movieId") or (imported.get("movie") or {}).get(
+                "id"
+            )
+            if not movie_id:
+                return {"quality": quality, "previous": None, "replaced": False}
+            data = get_http().get_json(
+                "radarr",
+                f"{self.settings.radarr_url.rstrip('/')}/api/v3/history",
+                params={
+                    "movieId": int(movie_id),
                     "pageSize": 20,
                     "includeMovie": "true",
-                    "sortKey": "date",
-                    "sortDirection": "descending",
                 },
                 headers=self._headers,
             )
         except Exception:
             log.warning("radarr transition for %s failed", wanted, exc_info=True)
             return None
-        records = (data or {}).get("records") or []
-        quality = None
         previous = None
-        replaced = False
-        for record in records:
-            event = str(record.get("eventType") or "")
-            name = ((record.get("quality") or {}).get("quality") or {}).get("name")
-            if event == "downloadFolderImported" and quality is None:
-                quality = name
-            elif event == "movieFileDeleted":
-                replaced = True
-                if previous is None:
-                    previous = name
+        imported_at = str(imported.get("date") or "")
+        for record in (data or {}).get("records") or []:
+            if str(record.get("eventType") or "") != "movieFileDeleted":
+                continue
+            reason = str((record.get("data") or {}).get("reason") or "").lower()
+            if reason != "upgrade":
+                continue
+            # старое удаление другого файла не считаем: оно должно быть
+            # не позже импорта, который мы проверяем
+            if imported_at and str(record.get("date") or "") > imported_at:
+                continue
+            previous = self._quality_name(record)
+            if previous:
+                break
         return {
             "quality": quality,
-            "previous": previous if replaced else None,
-            "replaced": replaced,
+            "previous": previous,
+            "replaced": bool(previous),
         }
+
+    @staticmethod
+    def _quality_name(record: dict[str, Any]) -> str | None:
+        return ((record.get("quality") or {}).get("quality") or {}).get("name")
 
     def indexer_for_download(self, download_id: str) -> str | None:
         """Индексер, который отдал торрент: запись `grabbed` в истории.
