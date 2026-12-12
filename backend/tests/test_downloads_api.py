@@ -176,6 +176,49 @@ def test_removed_download_with_import_is_added(monkeypatch):
     assert [text for text in sent if text and "Добавлено" in text]
 
 
+def test_upgrade_import_is_reported_as_quality_update(monkeypatch):
+    """Radarr заменил файл лучшим качеством — это не «добавлено в медиатеку»."""
+    from app.db import SessionLocal
+    from app.services import downloads as service
+    from app.services import notify
+
+    class FakeRadarr:
+        def imported_download(self, download_id: str) -> bool:
+            return True
+
+        def download_transition(self, download_id: str):
+            return {
+                "quality": "Bluray-1080p",
+                "previous": "WEBDL-1080p",
+                "replaced": True,
+            }
+
+    monkeypatch.setattr(service, "radarr", lambda: FakeRadarr())
+    sent: list[str] = []
+    monkeypatch.setattr(
+        notify, "send", lambda *args, **kwargs: sent.append(str(kwargs.get("text")))
+    )
+    item = {
+        "id": "0c914a41cfa6ac6a400e95eb28b802e2cbb7edf2",
+        "title": "Resident.Evil.2026.x264.1080p.BluRay-New-Team.mkv",
+        "media_type": "movie",
+        "tmdb_id": 1423191,
+        "progress": 1.0,
+        "size": 100,
+        "paused": False,
+        "client": "qBittorrent",
+    }
+    with SessionLocal() as db:
+        service.sync_history(db, [item])
+        service.sync_history(db, [])
+
+    texts = [text for text in sent if text]
+    assert texts, "уведомление об апгрейде не отправлено"
+    assert "Обновлено качество" in texts[0]
+    assert "WEBDL-1080p → Bluray-1080p" in texts[0]
+    assert "Добавлено в медиатеку" not in texts[0]
+
+
 def test_completed_downloads_dedupe_same_release():
     from app.db import SessionLocal
     from app.models import DownloadRecord

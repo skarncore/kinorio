@@ -200,6 +200,52 @@ class RadarrClient:
             return None
         return bool((data or {}).get("records"))
 
+    def download_transition(self, download_id: str) -> dict[str, Any] | None:
+        """Что стало с файлом при импорте: качество и была ли замена.
+
+        Radarr при апгрейде сначала удаляет старый файл (`movieFileDeleted`),
+        потом импортирует новый. Для фильма, который уже лежал в медиатеке,
+        это не «добавлено», а «обновлено качество» — уведомление должно
+        отличаться. `None` — историю прочитать не удалось.
+        """
+        wanted = download_id_key(download_id)
+        if self.mock or not self.enabled or not wanted:
+            return None
+        try:
+            data = get_http().get_json(
+                "radarr",
+                f"{self.settings.radarr_url.rstrip('/')}/api/v3/history",
+                params={
+                    "downloadId": wanted,
+                    "pageSize": 20,
+                    "includeMovie": "true",
+                    "sortKey": "date",
+                    "sortDirection": "descending",
+                },
+                headers=self._headers,
+            )
+        except Exception:
+            log.warning("radarr transition for %s failed", wanted, exc_info=True)
+            return None
+        records = (data or {}).get("records") or []
+        quality = None
+        previous = None
+        replaced = False
+        for record in records:
+            event = str(record.get("eventType") or "")
+            name = ((record.get("quality") or {}).get("quality") or {}).get("name")
+            if event == "downloadFolderImported" and quality is None:
+                quality = name
+            elif event == "movieFileDeleted":
+                replaced = True
+                if previous is None:
+                    previous = name
+        return {
+            "quality": quality,
+            "previous": previous if replaced else None,
+            "replaced": replaced,
+        }
+
     def indexer_for_download(self, download_id: str) -> str | None:
         """Индексер, который отдал торрент: запись `grabbed` в истории.
 

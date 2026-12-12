@@ -172,6 +172,22 @@ def _series_title(db: Session, tmdb_id: int | None, fallback: str) -> str:
     return fallback
 
 
+def _import_transition(client: Any, download_id: str) -> dict[str, Any] | None:
+    """История Radarr по раздаче: новое качество и был ли заменён файл.
+
+    Клиент может быть заглушкой в тестах или старым объектом без метода —
+    тогда считаем, что перехода нет, и уведомление остаётся обычным.
+    """
+    method = getattr(client, "download_transition", None)
+    if method is None:
+        return None
+    try:
+        return method(download_id)
+    except Exception:
+        log.warning("radarr transition for %s failed", download_id, exc_info=True)
+        return None
+
+
 def group_completed(
     db: Session, items: list[dict[str, Any]]
 ) -> list[dict[str, Any]]:
@@ -626,26 +642,35 @@ def sync_history(db: Session, items: list[dict[str, Any]]) -> None:
         completed = True
         # сериалы уведомляют по эпизодам через историю Sonarr
         if row.media_type == "movie" and row.title:
-                name = row.title
-                if row.tmdb_id:
-                    title = db.scalar(
-                        select(Title).where(
-                            Title.tmdb_id == int(row.tmdb_id),
-                            Title.media_type == "movie",
-                        )
-                    )
-                    if title is not None:
-                        name = title.title
-                text = f"✅ Добавлено в медиатеку: {name}"
-                if name != row.title:
-                    text += f"\n{row.title}"
-                alerts.append(
-                    (
-                        "download_done",
-                        text,
-                        {"tmdb_id": row.tmdb_id, "media_type": row.media_type},
+            name = row.title
+            if row.tmdb_id:
+                title = db.scalar(
+                    select(Title).where(
+                        Title.tmdb_id == int(row.tmdb_id),
+                        Title.media_type == "movie",
                     )
                 )
+                if title is not None:
+                    name = title.title
+            transition = _import_transition(radarr(), row.id)
+            previous = (transition or {}).get("previous")
+            quality = (transition or {}).get("quality")
+            if previous:
+                # Radarr заменил уже лежавший файл: это не «добавлено».
+                text = f"⬆️ Обновлено качество: {name}"
+                if quality and quality != previous:
+                    text += f"\n{previous} → {quality}"
+            else:
+                text = f"✅ Добавлено в медиатеку: {name}"
+            if name != row.title:
+                text += f"\n{row.title}"
+            alerts.append(
+                (
+                    "download_done",
+                    text,
+                    {"tmdb_id": row.tmdb_id, "media_type": row.media_type},
+                )
+            )
 
     cutoff = now - timedelta(seconds=settings.download_history_ttl)
     removed = db.query(DownloadRecord).filter(
