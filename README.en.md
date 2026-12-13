@@ -199,7 +199,7 @@ The public repository is a snapshot. Issue/PR rules and security:
 
 | App | Source | Current |
 |---|---|---|
-| Server/Web | `VERSION` | `1.32.7` |
+| Server/Web | `VERSION` | `1.32.8` |
 | Android TV | `android/cinepick-tv/version` | `1.0.108` |
 
 ## Third-party services

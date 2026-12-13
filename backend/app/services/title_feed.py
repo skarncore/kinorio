@@ -27,17 +27,36 @@ from . import library
 log = logging.getLogger(__name__)
 
 SERVICE = "home"
-FRESH_TTL = 2 * 60
-STALE_TTL = 86400
+# Карточка живёт долго: статические данные (описание, состав, коллекция,
+# рекомендации) меняются редко, а живое состояние — медиатека, заявка,
+# загрузка — пересчитывается на каждом чтении (_apply_live). Раньше свежесть
+# была 2 минуты, и каждое открытие запускало пересборку через прокси TMDb.
+FRESH_TTL = 24 * 3600
+# Тайтл лежит в медиатеке — держим статическую часть неделю, пока её не
+# сбросит действие, вебхук или удаление из медиатеки.
+LIBRARY_TTL = 7 * 86400
+# Протухшая копия: отдаётся мгновенно, пока в фоне собирается новая.
+STALE_TTL = 30 * 86400
 VERSION_TTL = 30 * 86400
 
-# Сколько ждём сборку холодной карточки, если тайтл уже сохранён в БД.
-# Дольше — отдаём карточку из БД, а TMDb догружается в фоне.
-COLD_WAIT = 2.0
-
-_build_lock = threading.Lock()
+_title_locks: dict[tuple[int, str], threading.Lock] = {}
+_locks_guard = threading.Lock()
 _inflight: set[tuple] = set()
 _lock = threading.Lock()
+# Одновременных сборок в фоне не больше четырёх: TMDb идёт через прокси,
+# десяток параллельных запросов только удлиняет каждый из них.
+_refresh_slots = threading.Semaphore(4)
+
+
+def _title_lock(tmdb_id: int, media_type: str) -> threading.Lock:
+    """Свой лок на тайтл: сборка одного фильма не держит остальные."""
+    key = (int(tmdb_id), str(media_type))
+    with _locks_guard:
+        lock = _title_locks.get(key)
+        if lock is None:
+            lock = threading.Lock()
+            _title_locks[key] = lock
+        return lock
 
 
 def _title_version_key(tmdb_id: int, media_type: str) -> str:
@@ -76,7 +95,8 @@ def _build(
 def _store(
     tmdb_id: int, media_type: str, profile: str, payload: dict[str, Any]
 ) -> None:
-    cache.set(SERVICE, _key("title", tmdb_id, media_type, profile), payload, FRESH_TTL)
+    ttl = LIBRARY_TTL if payload.get("in_library") else FRESH_TTL
+    cache.set(SERVICE, _key("title", tmdb_id, media_type, profile), payload, ttl)
     cache.set(
         SERVICE, _key("title-last", tmdb_id, media_type, profile), payload, STALE_TTL
     )
@@ -85,7 +105,7 @@ def _store(
 def refresh(
     tmdb_id: int, quality_profile: str = "1080p_ru", media_type: str = "movie"
 ) -> int:
-    with _build_lock:
+    with _title_lock(tmdb_id, media_type):
         with SessionLocal() as db:
             payload = _build(db, tmdb_id, quality_profile, media_type)
         _store(tmdb_id, media_type, quality_profile, payload)
@@ -101,7 +121,8 @@ def _refresh_async(tmdb_id: int, quality_profile: str, media_type: str) -> None:
 
     def run() -> None:
         try:
-            refresh(tmdb_id, quality_profile, media_type)
+            with _refresh_slots:
+                refresh(tmdb_id, quality_profile, media_type)
         except Exception:
             log.warning("title card refresh failed", exc_info=True)
         finally:
@@ -147,6 +168,40 @@ def warm_trending(limit: int = 21, pause: float = 0.4) -> None:
                 time.sleep(pause)
 
 
+def warm_library(pause: float = 0.5) -> int:
+    """Готовит карточки всей медиатеки, чтобы открытие было мгновенным.
+
+    Запускается ночью из воркера: обход идёт через прокси TMDb, поэтому
+    между карточками пауза, а уже собранные пропускаются. Возвращает число
+    собранных карточек.
+    """
+    from .jellyfin import jellyfin
+
+    try:
+        snapshot = jellyfin().library()
+    except Exception:
+        log.warning("library warmup: jellyfin failed", exc_info=True)
+        return 0
+
+    built = 0
+    for tmdb_id, info in snapshot.items():
+        media_type = "tv" if str(info.get("type")) == "Series" else "movie"
+        if isinstance(cache.get(_key("title", int(tmdb_id), media_type, "1080p_ru")), dict):
+            continue
+        if isinstance(
+            cache.get(_key("title-last", int(tmdb_id), media_type, "1080p_ru")), dict
+        ):
+            continue
+        try:
+            refresh(int(tmdb_id), "1080p_ru", media_type)
+            built += 1
+        except Exception:
+            log.warning("library warmup %s/%s failed", media_type, tmdb_id)
+        time.sleep(pause)
+    log.info("library warmup: %s cards built", built)
+    return built
+
+
 def detail_cached(
     db: Session,
     tmdb_id: int,
@@ -155,37 +210,121 @@ def detail_cached(
 ) -> dict[str, Any]:
     fresh = cache.get(_key("title", tmdb_id, media_type, quality_profile))
     if isinstance(fresh, dict):
-        return fresh
+        return _apply_live(db, fresh, quality_profile, media_type)
 
     stale = cache.get(_key("title-last", tmdb_id, media_type, quality_profile))
     if isinstance(stale, dict):
         _refresh_async(tmdb_id, quality_profile, media_type)
-        return stale
+        return _apply_live(db, stale, quality_profile, media_type)
 
-    with _build_lock:
-        fresh = cache.get(_key("title", tmdb_id, media_type, quality_profile))
-        if isinstance(fresh, dict):
-            return fresh
-        # Тайтла ещё нет в БД — без TMDb карточку не собрать, ждём.
-        saved = db.scalar(
-            select(Title).where(
-                Title.tmdb_id == int(tmdb_id), Title.media_type == media_type
-            )
+    # Тайтла ещё нет в БД — без TMDb карточку не собрать, ждём.
+    saved = db.scalar(
+        select(Title).where(
+            Title.tmdb_id == int(tmdb_id), Title.media_type == media_type
         )
-        if saved is None:
-            payload = _build(db, tmdb_id, quality_profile, media_type)
-            _store(tmdb_id, media_type, quality_profile, payload)
-            return payload
+    )
+    if saved is None:
+        payload = _build(db, tmdb_id, quality_profile, media_type)
+        _store(tmdb_id, media_type, quality_profile, payload)
+        return payload
 
-    # Тайтл уже сохранён: не держим пользователя на медленном TMDb.
+    # Тайтл сохранён: карточка из БД отдаётся сразу, TMDb догружается в фоне
+    # (страница сама перечитывает её через partial). Раньше здесь был общий
+    # build-лок и ожидание до 2 секунд — при нескольких открытиях подряд
+    # запросы выстраивались в очередь на 6–9 секунд.
     _refresh_async(tmdb_id, quality_profile, media_type)
-    deadline = time.monotonic() + COLD_WAIT
-    while time.monotonic() < deadline:
-        payload = cache.get(_key("title", tmdb_id, media_type, quality_profile))
-        if isinstance(payload, dict):
-            return payload
-        time.sleep(0.15)
     return _quick_card(db, saved, quality_profile)
+
+
+LIVE_FIELDS = (
+    "in_library",
+    "library_quality",
+    "audio_tracks",
+    "quality_matches_profile",
+    "release_status",
+    "request_state",
+    "status",
+    "action",
+    "source",
+    "jellyfin_url",
+    "jellyfin_item_id",
+)
+# Эти поля зависят от снимка Jellyfin: если снимка нет, оставляем то, что
+# в кэше, а не показываем «нет в медиатеке» на фильм из медиатеки.
+LIBRARY_FIELDS = frozenset(
+    {
+        "in_library",
+        "library_quality",
+        "audio_tracks",
+        "quality_matches_profile",
+        "jellyfin_url",
+        "jellyfin_item_id",
+        "source",
+    }
+)
+
+
+def _library_snapshot() -> dict[int, Any]:
+    for kind in ("library", "library-last"):
+        snapshot = cache.get(make_key("jellyfin", kind))
+        if isinstance(snapshot, dict):
+            return {int(key): value for key, value in snapshot.items()}
+    return {}
+
+
+def _apply_live(
+    db: Session,
+    payload: dict[str, Any],
+    quality_profile: str,
+    media_type: str,
+) -> dict[str, Any]:
+    """Пересчитать живое состояние карточки поверх статической копии.
+
+    В карточке лежит и то, что меняется редко (описание, состав, коллекция),
+    и то, что меняется каждую минуту: в медиатеке ли тайтл, какая заявка,
+    какое действие предлагать. Статическую часть держим в кэше долго, живое
+    считаем на каждом чтении — это несколько запросов к БД, единицы мс.
+    """
+    tmdb_id = int(payload.get("tmdb_id") or 0)
+    if not tmdb_id:
+        return payload
+    title = db.scalar(
+        select(Title).where(Title.tmdb_id == tmdb_id, Title.media_type == media_type)
+    )
+    if title is None:
+        return payload
+    snapshot = _library_snapshot()
+    preflight = "ok" if payload.get("release_status") == "released" else "not_checked"
+    source = str(payload.get("source") or "tmdb")
+    if snapshot:
+        source = (
+            "library"
+            if library.library_item(snapshot, tmdb_id, media_type) is not None
+            else "tmdb"
+        )
+    try:
+        card = library.build_card(
+            db,
+            title,
+            quality_profile=quality_profile,
+            library=snapshot,
+            preflight=preflight,
+            include_trailers=False,
+            reason=str(payload.get("reason") or ""),
+            source=source,
+        )
+    except Exception:
+        log.warning("live card refresh failed for %s", tmdb_id, exc_info=True)
+        return payload
+
+    data = dict(payload)
+    for field in LIVE_FIELDS:
+        if field in LIBRARY_FIELDS and not snapshot and payload.get("in_library"):
+            continue
+        data[field] = getattr(card, field)
+    if card.warning:
+        data["warning"] = card.warning
+    return data
 
 
 def _quick_card(db: Session, title: Title, quality_profile: str) -> dict[str, Any]:
@@ -197,10 +336,8 @@ def _quick_card(db: Session, title: Title, quality_profile: str) -> dict[str, An
     """
     # только уже готовый снимок Jellyfin: строить библиотеку здесь нельзя,
     # иначе «быстрый» путь сам ждал бы сеть
-    library_view: dict[int, Any] = {}
-    snapshot = cache.get(make_key("jellyfin", "library"))
-    if isinstance(snapshot, dict):
-        library_view = {int(key): value for key, value in snapshot.items()}
+    library_view = _library_snapshot()
+    in_library = library.library_item(library_view, title.tmdb_id, title.media_type)
     card = library.build_card(
         db,
         title,
@@ -208,7 +345,7 @@ def _quick_card(db: Session, title: Title, quality_profile: str) -> dict[str, An
         library=library_view,
         preflight="not_checked",
         include_trailers=False,
-        source="tmdb",
+        source="library" if in_library else "tmdb",
     )
     payload = card.model_dump()
     payload["partial"] = True

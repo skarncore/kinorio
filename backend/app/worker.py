@@ -319,6 +319,13 @@ def start_worker():
         title_feed.warm_trending()
         calendar_feed.warm()
 
+    def warm_library_cards() -> None:
+        from .services import title_feed
+
+        # вся медиатека: карточки из медиатеки открываются мгновенно,
+        # фоном и с паузой — TMDb идёт через прокси
+        title_feed.warm_library()
+
     scheduler.add_job(
         refresh_requests,
         "interval",
@@ -469,6 +476,17 @@ def start_worker():
         minute=10,
         timezone="Europe/Moscow",
         id="upgrade_search",
+        max_instances=1,
+    )
+    # Карточки всей медиатеки собираем раз в сутки: обход TMDb идёт с паузой,
+    # чтобы после ночи любая карточка из медиатеки открывалась сразу.
+    scheduler.add_job(
+        warm_library_cards,
+        "cron",
+        hour=5,
+        minute=30,
+        timezone="Europe/Moscow",
+        id="library_card_warmup",
         max_instances=1,
     )
     scheduler.add_job(

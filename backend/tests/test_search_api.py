@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import time
+
 
 def test_health_and_config(client):
     health = client.get("/api/health").json()
@@ -148,6 +150,12 @@ def test_title_page_falls_back_to_cached_data(client, monkeypatch):
     response = client.get("/api/titles/872585")
     assert response.status_code == 200
     payload = response.json()
+    # карточка из БД отдаётся сразу, полная версия догружается в фоне —
+    # страница сама перечитывает partial, повторяем это здесь
+    deadline = time.monotonic() + 5
+    while payload.get("partial") and time.monotonic() < deadline:
+        time.sleep(0.2)
+        payload = client.get("/api/titles/872585").json()
     assert payload["title"] == "Оппенгеймер"
     assert "сохранённые данные" in (payload["warning"] or "")
     assert payload["cast"] == []
