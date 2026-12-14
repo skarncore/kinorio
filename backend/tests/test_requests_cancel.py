@@ -62,6 +62,80 @@ def test_cancel_unknown_request_returns_404(client):
     assert client.post("/api/requests/missing/cancel").status_code == 404
 
 
+def test_cancel_pending_series_hides_it_from_pending(client, db):
+    """Сериал из Sonarr приходит с id `series-<id>`, а не id заявки."""
+    from app.config import get_settings
+    from app.models import SeriesFollow
+
+    db.add(
+        SeriesFollow(
+            user_id=get_settings().default_user_id,
+            tmdb_id=777,
+            sonarr_id=30,
+            title="Тестовый сериал",
+            quality="1080p",
+            follow=True,
+        )
+    )
+    db.commit()
+
+    response = client.post("/api/requests/series-30/cancel")
+    assert response.status_code == 200
+    assert response.json() is None
+
+    db.expire_all()
+    row = db.query(SeriesFollow).filter(SeriesFollow.tmdb_id == 777).one()
+    assert row.sonarr_id is None
+    assert row.follow is False
+
+
+def test_cancel_pending_series_calls_sonarr(monkeypatch):
+    """В рабочем режиме сериал снимается с мониторинга в Sonarr."""
+    from app.config import get_settings
+    from app.models import SeriesFollow
+    from app.services import series as module
+
+    db = SessionLocal()
+    calls: list[int] = []
+
+    class FakeSonarr:
+        def delete_series(self, series_id: int, **kwargs) -> None:
+            calls.append(series_id)
+
+    class FakeSettings:
+        is_mock = False
+
+    monkeypatch.setattr(module, "get_settings", lambda: FakeSettings())
+    monkeypatch.setattr(module, "sonarr", lambda: FakeSonarr())
+    try:
+        user_id = get_settings().default_user_id
+        # пользователь создаётся на старте приложения; здесь client не поднят
+        from app.models import User
+
+        with SessionLocal() as setup:
+            setup.add(User(id=user_id, name="local"))
+            setup.commit()
+        db.add(
+            SeriesFollow(
+                user_id=user_id,
+                tmdb_id=778,
+                sonarr_id=31,
+                title="Тестовый сериал",
+                quality="1080p",
+                follow=True,
+            )
+        )
+        db.commit()
+
+        assert module.cancel_request(db, user_id=user_id, sonarr_id=31)
+        assert calls == [31]
+        db.expire_all()
+        row = db.query(SeriesFollow).filter(SeriesFollow.tmdb_id == 778).one()
+        assert row.sonarr_id is None
+    finally:
+        db.close()
+
+
 def test_radarr_delete_movie_keeps_files(monkeypatch):
     from app.services import radarr as module
 

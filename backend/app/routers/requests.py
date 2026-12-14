@@ -10,8 +10,13 @@ from ..http import UpstreamError
 from ..models import MediaRequest
 from ..schemas import RequestCreate, RequestOut, RequestPlan
 from ..services import requests as requests_service
+from ..services import series as series_service
 
 router = APIRouter(prefix="/api/requests", tags=["requests"])
+
+# Сериалы, запрошенные напрямую в Sonarr, не имеют строки MediaRequest:
+# в «Ожидают релиза» они приходят с синтетическим id `series-<sonarr_id>`.
+SERIES_PREFIX = "series-"
 
 
 @router.post("", response_model=RequestOut, status_code=201)
@@ -76,8 +81,21 @@ def get_events(request_id: str, db: Session = Depends(get_db)) -> list[dict]:
     return requests_service.events_for(db, request_id)
 
 
-@router.post("/{request_id}/cancel", response_model=RequestOut)
-def cancel_request(request_id: str, db: Session = Depends(get_db)) -> RequestOut:
+@router.post("/{request_id}/cancel", response_model=RequestOut | None)
+def cancel_request(request_id: str, db: Session = Depends(get_db)) -> RequestOut | None:
+    if request_id.startswith(SERIES_PREFIX):
+        try:
+            sonarr_id = int(request_id[len(SERIES_PREFIX):])
+        except ValueError as exc:
+            raise HTTPException(status_code=404, detail="request not found") from exc
+        cancelled = series_service.cancel_request(
+            db,
+            user_id=get_settings().default_user_id,
+            sonarr_id=sonarr_id,
+        )
+        if not cancelled:
+            raise HTTPException(status_code=404, detail="request not found")
+        return None
     request = db.get(MediaRequest, request_id)
     if request is None:
         raise HTTPException(status_code=404, detail="request not found")

@@ -797,11 +797,10 @@ final class TinyalsaAudioSink implements AudioSink {
         if (MimeTypes.AUDIO_AC3.equals(mime)) {
             return IEC_DATA_TYPE_AC3;
         }
-        // E-AC3 и JOC (Atmos): отдаём как DD+; Atmos-метаданные теряются,
-        // но ресивер получает звук вместо тишины в HDMI
-        if (MimeTypes.AUDIO_E_AC3.equals(mime) || MimeTypes.AUDIO_E_AC3_JOC.equals(mime)) {
-            return IEC_DATA_TYPE_EAC3;
-        }
+        // E-AC3/JOC в tinyalsa не отдаём: он пишет в оптику (S/PDIF), а там
+        // живут только AC-3/DTS/PCM. DD+ по оптике не проходит — получается
+        // тишина без ошибки, а ресивер может остаться без лока. HDMI-пасс-
+        // through делает системный AudioTrack (delegate), ему E-AC3 и оставляем.
         return 0;
     }
 }

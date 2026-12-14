@@ -1322,10 +1322,15 @@ public class PlayerActivity extends Activity {
         boolean hasAudio = false;
         boolean selected = false;
         for (Tracks.Group group : player.getCurrentTracks().getGroups()) {
-            if (group.getType() != C.TRACK_TYPE_AUDIO || !group.isSupported()) {
+            if (group.getType() != C.TRACK_TYPE_AUDIO) {
                 continue;
             }
+            // дорожки могут быть все неподдержанными (E-AC3 на оптике):
+            // тогда selected останется false, и это надо показать, а не молчать
             hasAudio = true;
+            if (!group.isSupported()) {
+                continue;
+            }
             for (int i = 0; i < group.length; i++) {
                 if (group.isTrackSelected(i)) {
                     selected = true;

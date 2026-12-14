@@ -85,6 +85,10 @@ public class MainActivity extends Activity {
     private TextView errorText;
     private Button errorRetry;
     private boolean mainFrameFailed;
+    // Возврат из нативного плеера и переход по внешней ссылке не должны
+    // сбрасывать страницу на главную: пользователь ждёт то же место.
+    private boolean returningFromPlayer;
+    private boolean leavingForExternal;
 
     @Override
     protected void onCreate(Bundle state) {
@@ -280,6 +284,9 @@ public class MainActivity extends Activity {
         boolean restored = state != null && webView.restoreState(state) != null;
         if (openUrl != null && !openUrl.isEmpty()) {
             // вернулись из нативного плеера по кнопке «Открыть в Jellyfin»
+            // или перезапустились после падения рендерера: страницу не
+            // сбрасываем на главную
+            returningFromPlayer = true;
             webView.loadUrl(openUrl);
             checkForUpdates();
         } else if (url.isEmpty()) {
@@ -289,17 +296,59 @@ public class MainActivity extends Activity {
             // страницу и историю
             checkForUpdates();
         } else {
-            String last = prefs().getString(KEY_LAST_URL, "");
-            if (last != null && !last.isEmpty()
-                    && originOf(last) != null
-                    && originOf(last).equalsIgnoreCase(originOf(url))) {
-                webView.loadUrl(last);
-            } else {
-                webView.loadUrl(cacheBusted(url));
-            }
+            // Запуск приложения всегда с главной. Последняя страница
+            // остаётся только для возврата из плеера и падения рендерера
+            // (EXTRA_OPEN_URL), иначе после выхода из приложения можно
+            // застрять на чужой странице вроде Jellyfin.
+            webView.loadUrl(cacheBusted(url));
             checkForUpdates();
         }
         hideSystemUi();
+    }
+
+    @Override
+    protected void onResume() {
+        super.onResume();
+        // Возврат из плеера и из внешнего приложения страницу не трогаем:
+        // пользователь ждёт то же место, откуда ушёл.
+        if (returningFromPlayer) {
+            returningFromPlayer = false;
+            return;
+        }
+        if (leavingForExternal) {
+            leavingForExternal = false;
+            return;
+        }
+        // После выхода из приложения всегда открываем главную. Иначе можно
+        // вернуться на карточку Jellyfin, откуда нет пути назад.
+        String current = webView == null ? null : webView.getUrl();
+        if (current == null || current.isEmpty()) {
+            return;
+        }
+        String own = originOf(prefs().getString(KEY_URL, ""));
+        String origin = originOf(current);
+        if (own != null && own.equalsIgnoreCase(origin) && isHomeUrl(current)) {
+            return;
+        }
+        loadHome();
+    }
+
+    /** Главная страница интерфейса: без пути, только корень сервера. */
+    private static boolean isHomeUrl(String url) {
+        try {
+            java.net.URL parsed = new java.net.URL(url);
+            String path = parsed.getPath();
+            return path == null || path.isEmpty() || "/".equals(path);
+        } catch (Exception exc) {
+            return false;
+        }
+    }
+
+    private void loadHome() {
+        String url = prefs().getString(KEY_URL, "");
+        if (webView != null && url != null && !url.isEmpty()) {
+            webView.loadUrl(cacheBusted(url));
+        }
     }
 
     @Override
@@ -547,6 +596,7 @@ public class MainActivity extends Activity {
         runOnUiThread(new Runnable() {
             @Override
             public void run() {
+                returningFromPlayer = true;
                 startActivity(intent);
             }
         });
@@ -646,8 +696,10 @@ public class MainActivity extends Activity {
         try {
             Intent intent = new Intent(Intent.ACTION_VIEW, Uri.parse(url));
             intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            leavingForExternal = true;
             startActivity(intent);
         } catch (Exception exc) {
+            leavingForExternal = false;
             Toast.makeText(this, "Не удалось открыть ссылку", Toast.LENGTH_SHORT).show();
         }
     }
@@ -1216,6 +1268,11 @@ public class MainActivity extends Activity {
                                 }
                                 if (webView.canGoBack()) {
                                     webView.goBack();
+                                } else if (!ownPage()) {
+                                    // Застряли на странице Jellyfin, открытой
+                                    // из диалога плеера: Back ведёт на главную,
+                                    // а не закрывает приложение.
+                                    loadHome();
                                 } else {
                                     finish();
                                 }

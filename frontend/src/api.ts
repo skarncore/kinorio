@@ -361,7 +361,7 @@ export const api = {
   request: (id: string) => request<RequestOut>(`/api/requests/${id}`),
 
   cancelRequest: (id: string) =>
-    request<RequestOut>(`/api/requests/${id}/cancel`, { method: "POST" }),
+    request<RequestOut | null>(`/api/requests/${id}/cancel`, { method: "POST" }),
 
   requestPlan: (mediaType: string) =>
     request<RequestPlan>(`/api/requests/plan?media_type=${mediaType === "tv" ? "tv" : "movie"}`),

@@ -552,6 +552,38 @@ def set_follow(
     return _view(row)
 
 
+def cancel_request(db: Session, *, user_id: str, sonarr_id: int) -> bool:
+    """Отменить сериал, запрошенный напрямую в Sonarr.
+
+    У таких заявок нет строки MediaRequest: сериал добавляется из карточки,
+    а в «Загрузках» висит синтетический id `series-<sonarr_id>`. Снимаем
+    сериал с мониторинга (файлы не трогаем) и отвязываем подписку, чтобы
+    он пропал из «Ожидают релиза».
+    """
+    row = db.scalar(
+        select(SeriesFollow).where(
+            SeriesFollow.user_id == user_id,
+            SeriesFollow.sonarr_id == int(sonarr_id),
+        )
+    )
+    if row is None:
+        return False
+    if not get_settings().is_mock:
+        try:
+            sonarr().delete_series(int(sonarr_id))
+        except UpstreamError:
+            # подписку снимаем даже при недоступном Sonarr: иначе кнопка
+            # «Отменить» не сработает, как и у фильмов
+            log.warning("cancel series %s: sonarr unavailable", sonarr_id)
+    row.sonarr_id = None
+    row.follow = False
+    row.updated_at = utcnow()
+    db.commit()
+    cache.invalidate_service("sonarr")
+    cache.invalidate_service("home")
+    return True
+
+
 def list_follows(db: Session, user_id: str) -> list[dict[str, Any]]:
     rows = db.scalars(
         select(SeriesFollow)
