@@ -24,7 +24,7 @@ from ..runtime_settings import (
     service_by_id,
     settings_snapshot,
 )
-from ..services import jellyfin_setup
+from ..services import arr_auth, jellyfin_setup, local_wiring
 from ..services.jellyfin import jellyfin
 
 router = APIRouter(prefix="/api/setup", tags=["setup"])
@@ -34,6 +34,7 @@ log = logging.getLogger(__name__)
 COMPLETE_KEY = "setup_completed"
 STARTED_KEY = "setup_started"
 LAST_STEP_KEY = "setup_last_step"
+WIRED_KEY = "setup_wired"
 
 
 class SetupStatus(BaseModel):
@@ -70,6 +71,30 @@ class JellyfinProvisionIn(BaseModel):
     url: str
     username: str
     password: str
+
+
+class ArrAdminIn(BaseModel):
+    username: str
+    password: str
+
+
+_RESERVED_PASSWORDS = {"admin", "password", "cinepick", "12345678", "qwerty123"}
+
+
+def _validate_arr_admin(payload: ArrAdminIn) -> str:
+    """Один логин для *arr: без пустых и словарных паролей."""
+    username = payload.username.strip()
+    if not username:
+        raise HTTPException(status_code=400, detail="Укажите логин администратора")
+    if len(payload.password) < 8:
+        raise HTTPException(
+            status_code=400, detail="Пароль администратора — не короче 8 символов"
+        )
+    if payload.password.lower() in _RESERVED_PASSWORDS:
+        raise HTTPException(
+            status_code=400, detail="Такой пароль слишком простой — выберите другой"
+        )
+    return username
 
 
 class CheckResult(BaseModel):
@@ -563,6 +588,58 @@ def _public_base(request: Request, value: str | None = None) -> str:
     return f"{proto}://{host}" if host else ""
 
 
+@router.post("/arr-admin")
+def setup_arr_admin(
+    payload: ArrAdminIn,
+    request: Request,
+    db: Session = Depends(get_db),
+) -> dict[str, Any]:
+    """Один логин/пароль для Radarr, Sonarr и Prowlarr.
+
+    linuxserver-образы стартуют без авторизации. Мастер включает Forms-auth
+    через API и сохраняет те же учётные данные в CinePick, чтобы их можно
+    было показать в настройках сервиса.
+    """
+    _require_access(request)
+    _ensure_not_complete(db)
+    username = _validate_arr_admin(payload)
+    items = arr_auth.apply_admin(username, payload.password)
+    saved = False
+    for service_id in ("prowlarr", "radarr", "sonarr"):
+        if service_by_id(service_id) is None:
+            continue
+        service = next(
+            (item for item in settings_snapshot() if item["id"] == service_id), None
+        )
+        if service is None or not service["configured"]:
+            continue
+        save_service(
+            db,
+            service_id,
+            web_username=username,
+            web_password=payload.password,
+        )
+        saved = True
+    return {"state": _state(db).model_dump(), "items": items, "saved": saved}
+
+
+@router.post("/wire")
+def setup_wire(
+    request: Request, db: Session = Depends(get_db)
+) -> dict[str, Any]:
+    """Идемпотентно связать *arr, qBittorrent, Prowlarr и Jellyfin.
+
+    Мастер вызывает шаг сам после проверки сервисов: пользователю не нужно
+    открывать четыре веб-интерфейса и настраивать папки, клиент загрузки,
+    приложения Prowlarr и библиотеки Jellyfin вручную.
+    """
+    _require_access(request)
+    _ensure_not_complete(db)
+    report = local_wiring.run(db, _public_base(request))
+    _set_flag(db, WIRED_KEY, bool(report.get("ok")))
+    return report
+
+
 @router.post("/complete", response_model=SetupState)
 def complete_setup(request: Request, db: Session = Depends(get_db)) -> SetupState:
     _require_access(request)
@@ -573,17 +650,29 @@ def complete_setup(request: Request, db: Session = Depends(get_db)) -> SetupStat
             status_code=400,
             detail="Сначала укажите ключ TMDb — без него CinePick не работает",
         )
+    # Обвязка идемпотентна. Если мастер не успел вызвать /wire (или вкладку
+    # закрыли на последнем шаге), доделываем её здесь. Ошибки не должны
+    # мешать завершению: их видно в разделе «Сервисы».
+    wired = False
+    if not _flag(db, WIRED_KEY):
+        try:
+            report = local_wiring.run(db, _public_base(request))
+            _set_flag(db, WIRED_KEY, bool(report.get("ok")))
+            wired = True
+        except Exception:
+            log.warning("local wiring after wizard failed", exc_info=True)
     _set_flag(db, COMPLETE_KEY, True)
     _set_flag(db, STARTED_KEY, False)
     _set_value(db, LAST_STEP_KEY, None)
     # Вебхуки необязательны, но с ними статусы приходят сразу. Ошибки
     # подключения не должны мешать завершению мастера.
-    try:
-        from ..services import webhook_setup
+    if not wired:
+        try:
+            from ..services import webhook_setup
 
-        webhook_setup.ensure(_public_base(request))
-    except Exception:
-        log.warning("webhook setup after wizard failed", exc_info=True)
+            webhook_setup.ensure(_public_base(request))
+        except Exception:
+            log.warning("webhook setup after wizard failed", exc_info=True)
     return _state(db)
 
 
@@ -597,5 +686,6 @@ def reset_setup(request: Request, db: Session = Depends(get_db)) -> SetupState:
         )
     _set_flag(db, COMPLETE_KEY, False)
     _set_flag(db, STARTED_KEY, True)
+    _set_flag(db, WIRED_KEY, False)
     _set_value(db, LAST_STEP_KEY, None)
     return _state(db)

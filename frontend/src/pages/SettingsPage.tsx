@@ -413,7 +413,25 @@ export default function SettingsPage() {
         web_password: draft.web_password.trim() || undefined,
       });
       applyPatched(payload);
-      setToast(`${service.name}: сохранено`);
+      const failedAuth = (payload.auth || []).filter(
+        (item) => item.status === "error",
+      );
+      const authApplied = (payload.auth || []).some(
+        (item) => item.status === "ok",
+      );
+      if (failedAuth.length) {
+        setError(
+          `${service.name}: вход не включён — ${failedAuth
+            .map((item) => item.message)
+            .filter(Boolean)
+            .join("; ")}`,
+        );
+      }
+      setToast(
+        authApplied
+          ? `${service.name}: сохранено, вход в сервис включён`
+          : `${service.name}: сохранено`,
+      );
       window.setTimeout(() => setToast(null), 2500);
       api
         .settingsMedia()

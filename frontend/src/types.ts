@@ -556,6 +556,24 @@ export interface SetupState {
   services: ServiceSettings[];
 }
 
+export interface SetupReportItem {
+  id: string;
+  title: string;
+  status: "ok" | "skipped" | "error";
+  message: string | null;
+}
+
+export interface SetupReport {
+  ok: boolean;
+  items: SetupReportItem[];
+}
+
+export interface ArrAdminResult {
+  state: SetupState;
+  items: SetupReportItem[];
+  saved: boolean;
+}
+
 export interface QbittorrentSetupState {
   url: string;
   username: string;

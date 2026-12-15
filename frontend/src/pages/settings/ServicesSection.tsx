@@ -4,6 +4,7 @@ import type { JellyfinUsers, ServiceSettings } from "../../types";
 import type { Draft } from "./types";
 
 const WEB_SERVICES = new Set(["prowlarr", "radarr", "sonarr", "jellyseerr"]);
+const ARR_SERVICES = new Set(["prowlarr", "radarr", "sonarr"]);
 
 interface Props {
   services: ServiceSettings[];
@@ -188,8 +189,9 @@ export default function ServicesSection({
                     </p>
                   )}
                   <p className="hint">
-                    Логин и пароль нужны только для входа в {service.name}.
-                    CinePick хранит их зашифрованными и не использует в API.
+                    {ARR_SERVICES.has(service.id)
+                      ? `CinePick хранит пароль зашифрованным и при сохранении включает Forms-вход в ${service.name} через API.`
+                      : "CinePick хранит пароль зашифрованным."}
                     {service.url && (
                       <>
                         {" "}

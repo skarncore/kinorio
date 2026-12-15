@@ -6,6 +6,7 @@ import type {
   QbittorrentSetupState,
   ServiceSettings,
   SetupCheckResult,
+  SetupReport,
   SetupState,
 } from "../types";
 
@@ -20,7 +21,7 @@ type StepId =
   | "prowlarr"
   | "radarr"
   | "sonarr"
-  | "jellyseerr"
+  | "arr-admin"
   | "qbittorrent"
   | "security"
   | "finish";
@@ -30,7 +31,6 @@ interface ServiceStep {
   title: string;
   hint: string;
   url: boolean;
-  web: boolean;
   keyLabel: string;
   optional: boolean;
 }
@@ -38,8 +38,6 @@ interface ServiceStep {
 interface ServiceDraft {
   url: string;
   key: string;
-  web_username: string;
-  web_password: string;
 }
 
 const SERVICE_STEPS: ServiceStep[] = [
@@ -48,7 +46,6 @@ const SERVICE_STEPS: ServiceStep[] = [
     title: "TMDb",
     hint: "Без TMDb CinePick не работает. Подойдёт API Key (v3) или Read Access Token (v4).",
     url: false,
-    web: false,
     keyLabel: "Ключ TMDb",
     optional: false,
   },
@@ -57,7 +54,6 @@ const SERVICE_STEPS: ServiceStep[] = [
     title: "Jellyfin",
     hint: "Медиатека, история и воспроизведение. Можно вставить готовый API-ключ (Jellyfin → Dashboard → API Keys) или создать его по логину администратора.",
     url: true,
-    web: false,
     keyLabel: "API-ключ Jellyfin",
     optional: true,
   },
@@ -66,7 +62,6 @@ const SERVICE_STEPS: ServiceStep[] = [
     title: "Prowlarr",
     hint: "Поиск по индексаторам. API-ключ: Prowlarr → Settings → General → API Key.",
     url: true,
-    web: true,
     keyLabel: "API-ключ Prowlarr",
     optional: true,
   },
@@ -75,7 +70,6 @@ const SERVICE_STEPS: ServiceStep[] = [
     title: "Radarr",
     hint: "Заявки на фильмы и профили качества. API-ключ: Settings → General → API Key.",
     url: true,
-    web: true,
     keyLabel: "API-ключ Radarr",
     optional: true,
   },
@@ -84,7 +78,6 @@ const SERVICE_STEPS: ServiceStep[] = [
     title: "Sonarr",
     hint: "Заявки на сериалы и эпизоды. API-ключ: Settings → General → API Key.",
     url: true,
-    web: true,
     keyLabel: "API-ключ Sonarr",
     optional: true,
   },
@@ -93,6 +86,7 @@ const SERVICE_STEPS: ServiceStep[] = [
 const STEP_ORDER: StepId[] = [
   "welcome",
   ...SERVICE_STEPS.map((step) => step.id),
+  "arr-admin",
   "qbittorrent",
   "security",
   "finish",
@@ -112,8 +106,6 @@ function draftFor(service?: ServiceSettings | null): ServiceDraft {
   return {
     url: service?.url ?? "",
     key: "",
-    web_username: service?.web_username ?? "",
-    web_password: "",
   };
 }
 
@@ -211,6 +203,12 @@ export default function SetupPage({ onDone }: Props) {
   const [jellyfinAdminPass, setJellyfinAdminPass] = useState("");
   const [qbit, setQbit] = useState<QbittorrentSetupState | null>(null);
   const [qbitBusy, setQbitBusy] = useState(false);
+  const [arrAdminUser, setArrAdminUser] = useState("cinepick");
+  const [arrAdminPass, setArrAdminPass] = useState("");
+  const [arrAdminBusy, setArrAdminBusy] = useState(false);
+  const [arrAdminItems, setArrAdminItems] = useState<SetupReport["items"] | null>(null);
+  const [wireReport, setWireReport] = useState<SetupReport | null>(null);
+  const [wireBusy, setWireBusy] = useState(false);
   const [qbitDraft, setQbitDraft] = useState({
     url: "",
     username: "",
@@ -267,6 +265,13 @@ export default function SetupPage({ onDone }: Props) {
         setError(err instanceof Error ? err.message : "qBittorrent недоступен"),
       );
   }, [step, qbit]);
+
+  useEffect(() => {
+    if (step !== "finish" || wireReport || wireBusy) return;
+    void runWiring();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [step]);
+
   const service = state ? serviceById(state, step) : undefined;
 
   const draft = useMemo(() => {
@@ -330,12 +335,6 @@ export default function SetupPage({ onDone }: Props) {
       const next = await api.setupService(service.id, {
         ...(serviceStep.url ? { url: draft.url.trim() } : {}),
         ...(key ? { api_key: key } : {}),
-        ...(serviceStep.web
-          ? {
-              web_username: draft.web_username.trim(),
-              ...(draft.web_password ? { web_password: draft.web_password } : {}),
-            }
-          : {}),
       });
       setState(next);
       setDrafts((prev) => ({
@@ -439,6 +438,47 @@ export default function SetupPage({ onDone }: Props) {
       setError(err instanceof Error ? err.message : "Не удалось сохранить qBittorrent");
     } finally {
       setQbitBusy(false);
+    }
+  };
+
+  const saveArrAdmin = async () => {
+    setArrAdminBusy(true);
+    setError(null);
+    setWarning(null);
+    try {
+      const result = await api.setupArrAdmin({
+        username: arrAdminUser.trim() || "cinepick",
+        password: arrAdminPass,
+      });
+      setState(result.state);
+      setArrAdminItems(result.items);
+      setArrAdminPass("");
+      if (!result.saved) {
+        setWarning(
+          "Ни один *arr пока не подключён. Вернитесь на шаги Prowlarr/Radarr/Sonarr или пропустите этот шаг.",
+        );
+      }
+    } catch (err) {
+      setError(
+        err instanceof Error ? err.message : "Не удалось включить вход в сервисы",
+      );
+    } finally {
+      setArrAdminBusy(false);
+    }
+  };
+
+  const runWiring = async () => {
+    setWireBusy(true);
+    setError(null);
+    try {
+      const report = await api.setupWire();
+      setWireReport(report);
+    } catch (err) {
+      setError(
+        err instanceof Error ? err.message : "Не удалось связать сервисы",
+      );
+    } finally {
+      setWireBusy(false);
     }
   };
 
@@ -779,51 +819,6 @@ export default function SetupPage({ onDone }: Props) {
                 </small>
               </label>
             )}
-            {serviceStep.web && (
-              <>
-                <label className="settings-field">
-                  <span>Логин веб-интерфейса</span>
-                  <input
-                    className="input"
-                    value={draft.web_username}
-                    placeholder="логин для входа в сам сервис"
-                    onChange={(event) =>
-                      setDraft(service.id, { web_username: event.target.value })
-                    }
-                    autoComplete="username"
-                  />
-                </label>
-                <label className="settings-field">
-                  <span>Пароль веб-интерфейса</span>
-                  <input
-                    className="input"
-                    type="password"
-                    value={draft.web_password}
-                    placeholder={
-                      service.web_password_set
-                        ? "•••••••• — оставьте пустым, чтобы не менять"
-                        : "не задан"
-                    }
-                    onChange={(event) =>
-                      setDraft(service.id, { web_password: event.target.value })
-                    }
-                    autoComplete="new-password"
-                  />
-                </label>
-                <p className="hint">
-                  Нужен только для входа в {service.name}. CinePick хранит его
-                  зашифрованным и не использует в API-запросах.
-                  {draft.url.trim() && (
-                    <>
-                      {" "}
-                      <a href={draft.url.trim()} target="_blank" rel="noreferrer">
-                        Открыть {service.name}
-                      </a>
-                    </>
-                  )}
-                </p>
-              </>
-            )}
             {error && <p className="form-error">{error}</p>}
             {warning && <p className="form-warning">{warning}</p>}
             {checkFailure && (
@@ -891,6 +886,97 @@ export default function SetupPage({ onDone }: Props) {
                       ? "Проверяем…"
                       : "Сохранить и продолжить"}
               </button>
+            </div>
+          </>
+        )}
+
+        {step === "arr-admin" && (
+          <>
+            <h1>Вход в сервисы *arr</h1>
+            <p className="muted">
+              Один логин и пароль для Prowlarr, Radarr и Sonarr. CinePick включит
+              вход по логину через API, чтобы интерфейсы не оставались открытыми
+              для всей локальной сети.
+            </p>
+            <label className="settings-field">
+              <span>Логин администратора</span>
+              <input
+                className="input"
+                value={arrAdminUser}
+                onChange={(event) => setArrAdminUser(event.target.value)}
+                autoComplete="username"
+              />
+            </label>
+            <label className="settings-field">
+              <span>Пароль</span>
+              <input
+                className="input"
+                type="password"
+                value={arrAdminPass}
+                onChange={(event) => setArrAdminPass(event.target.value)}
+                placeholder="не короче 8 символов"
+                autoComplete="new-password"
+              />
+            </label>
+            <p className="hint">
+              Пароль хранится зашифрованным в настройках CinePick и применяется к
+              уже подключённым сервисам. Если вход в них был настроен раньше, он
+              будет заменён.
+            </p>
+            {arrAdminItems && (
+              <div className="setup-list">
+                {arrAdminItems.map((item) => (
+                  <div className="setup-check-row" key={item.id}>
+                    <span>
+                      {item.title}
+                      {item.message && (
+                        <small className="hint"> {item.message}</small>
+                      )}
+                    </span>
+                    <span
+                      className={`badge ${
+                        item.status === "ok" ? "badge-ok" : "badge-lang"
+                      }`}
+                    >
+                      {item.status === "ok"
+                        ? "готово"
+                        : item.status === "skipped"
+                          ? "пропущено"
+                          : "ошибка"}
+                    </span>
+                  </div>
+                ))}
+              </div>
+            )}
+            {error && <p className="form-error">{error}</p>}
+            {warning && <p className="form-warning">{warning}</p>}
+            <div className="settings-actions">
+              <button
+                className="btn btn-ghost"
+                type="button"
+                onClick={goBack}
+                disabled={arrAdminBusy}
+              >
+                Назад
+              </button>
+              <button
+                className="btn btn-ghost"
+                type="button"
+                onClick={goNext}
+                disabled={arrAdminBusy}
+              >
+                {arrAdminItems ? "Продолжить" : "Пропустить"}
+              </button>
+              {!arrAdminItems && (
+                <button
+                  className="btn btn-primary"
+                  type="button"
+                  onClick={saveArrAdmin}
+                  disabled={arrAdminBusy || arrAdminPass.length < 8}
+                >
+                  {arrAdminBusy ? "Включаем…" : "Включить вход"}
+                </button>
+              )}
             </div>
           </>
         )}
@@ -1084,6 +1170,52 @@ export default function SetupPage({ onDone }: Props) {
                 </span>
               </div>
             </div>
+            <h2>Автоматическая настройка</h2>
+            {wireBusy && <p className="hint">Связываем сервисы…</p>}
+            {wireReport && (
+              <>
+                <p className="hint">
+                  Папки, клиент загрузки, приложения Prowlarr, библиотеки
+                  Jellyfin, профили качества и вебхуки настраиваются сами.
+                  Повторный запуск досоздаёт только отсутствующее.
+                </p>
+                <div className="setup-list">
+                  {wireReport.items.map((item) => (
+                    <div className="setup-check-row" key={item.id}>
+                      <span>
+                        {item.title}
+                        {item.message && (
+                          <small className="hint"> {item.message}</small>
+                        )}
+                      </span>
+                      <span
+                        className={`badge ${
+                          item.status === "ok" ? "badge-ok" : "badge-lang"
+                        }`}
+                      >
+                        {item.status === "ok"
+                          ? "готово"
+                          : item.status === "skipped"
+                            ? "пропущено"
+                            : "ошибка"}
+                      </span>
+                    </div>
+                  ))}
+                </div>
+                {!wireReport.ok && (
+                  <div className="settings-actions">
+                    <button
+                      className="btn btn-ghost"
+                      type="button"
+                      onClick={() => void runWiring()}
+                      disabled={wireBusy}
+                    >
+                      Повторить автоматическую настройку
+                    </button>
+                  </div>
+                )}
+              </>
+            )}
             {!state.configured && (
               <p className="form-error">
                 TMDb не настроен. Вернитесь на шаг TMDb и укажите ключ.
@@ -1102,7 +1234,7 @@ export default function SetupPage({ onDone }: Props) {
                 className="btn btn-primary"
                 type="button"
                 onClick={finish}
-                disabled={busy || !state.configured}
+                disabled={busy || !state.configured || wireBusy}
               >
                 {busy ? "Завершаем…" : "Завершить настройку"}
               </button>

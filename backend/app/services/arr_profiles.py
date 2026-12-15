@@ -755,6 +755,18 @@ def apply_plan(plan: dict[str, Any]) -> dict[str, Any]:
         plan["formatItems"].append(
             {"format": int(created["id"]), "name": XVID_NAME, "score": -10000}
         )
+    if service == "sonarr":
+        # Sonarr 4, в отличие от Radarr, требует полный список Custom Formats:
+        # иначе API отвечает 400 «All Custom Formats and no extra ones need to
+        # be present inside your Profile!». Добавляем отсутствующие с score 0,
+        # чтобы профиль не терял уже настроенные форматы.
+        known = {int(item["format"]) for item in plan["formatItems"]}
+        for fmt in _get(service, "/api/v3/customformat") or []:
+            fmt_id = int(fmt["id"])
+            if fmt_id not in known:
+                plan["formatItems"].append(
+                    {"format": fmt_id, "name": str(fmt.get("name") or ""), "score": 0}
+                )
     existing = next(
         (p for p in _get(service, "/api/v3/qualityprofile") if p.get("name") == plan["name"]),
         None,
@@ -855,3 +867,46 @@ def plan_all() -> dict[str, Any]:
         ),
     }
     return plans
+
+
+PROFILE_FIELDS = {
+    "movie_1080p": "radarr_quality_profile_id",
+    "movie_4k": "radarr_quality_profile_4k_id",
+    "movie_animation_1080p": "radarr_quality_profile_animation_id",
+    "movie_animation_4k": "radarr_quality_profile_animation_4k_id",
+    "movie_anime_1080p": "radarr_quality_profile_anime_id",
+    "movie_anime_4k": "radarr_quality_profile_anime_4k_id",
+    "series_1080p": "sonarr_quality_profile_id",
+    "series_720p": "sonarr_quality_profile_720p_id",
+    "series_4k": "sonarr_quality_profile_4k_id",
+    "series_anime_1080p": "sonarr_quality_profile_anime_id",
+    "series_anime_4k": "sonarr_quality_profile_anime_4k_id",
+}
+
+
+def apply_all(db: Any) -> dict[str, Any]:
+    """Создать/обновить управляемые профили и сохранить их id.
+
+    Ошибка на одном сервисе (например, Sonarr недоступен) не мешает
+    сохранить уже применённые профили Radarr — раньше исключение прерывало
+    весь цикл, и в настройках оставались id «Any».
+    """
+    reset_format_cache()
+    plans = plan_all()
+    applied: dict[str, Any] = {}
+    failed: dict[str, str] = {}
+    for key, plan in plans.items():
+        try:
+            applied[key] = apply_plan(plan)
+        except UpstreamError as exc:
+            failed[key] = exc.message
+        except Exception as exc:  # noqa: BLE001 — отчёт важнее падения обвязки
+            failed[key] = str(exc)[:200]
+
+    if applied:
+        from ..runtime_settings import save_setting
+
+        for key, field in PROFILE_FIELDS.items():
+            if key in applied:
+                save_setting(db, field, int(applied[key]["id"]))
+    return {"applied": applied, "failed": failed}

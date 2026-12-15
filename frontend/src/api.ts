@@ -192,6 +192,19 @@ export const api = {
       headers: setupHeaders(),
     }),
 
+  setupArrAdmin: (body: { username: string; password: string }) =>
+    request<import("./types").ArrAdminResult>("/api/setup/arr-admin", {
+      method: "POST",
+      body: JSON.stringify(body),
+      headers: setupHeaders(),
+    }),
+
+  setupWire: () =>
+    request<import("./types").SetupReport>("/api/setup/wire", {
+      method: "POST",
+      headers: setupHeaders(),
+    }),
+
   setupCheck: (serviceId: string) =>
     request<import("./types").SetupCheckResult>(
       `/api/setup/check/${serviceId}`,
@@ -784,6 +797,7 @@ export const api = {
     request<{
       service: { id: string };
       services: SettingsOut["services"];
+      auth?: import("./types").SetupReportItem[];
     }>(`/api/settings/services/${serviceId}`, {
       method: "PATCH",
       body: JSON.stringify(body),

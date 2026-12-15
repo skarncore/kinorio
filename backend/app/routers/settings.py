@@ -36,7 +36,7 @@ from ..schemas import (
     WebAuthIn,
     WebAuthOut,
 )
-from ..services import arr_profiles, diagnostics, indexer_admin, indexer_watch, notify
+from ..services import arr_auth, arr_profiles, diagnostics, indexer_admin, indexer_watch, notify
 from ..services.jellyfin import jellyfin
 
 router = APIRouter(prefix="/api/settings", tags=["settings"])
@@ -162,9 +162,18 @@ def patch_service(
         )
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
+    # Логин/пароль *arr раньше только сохранялись: интерфейсы оставались
+    # открытыми. Применяем Forms-вход к тому сервису, который сохранили.
+    auth: list[dict[str, Any]] = []
+    if service_id in ("prowlarr", "radarr", "sonarr") and payload.web_password:
+        username = (payload.web_username or service["web_username"] or "").strip()
+        if username:
+            auth = arr_auth.apply_admin(
+                username, payload.web_password, services=(service_id,)
+            )
     # media не отдаём: опрос Jellyfin/arr при недоступном адресе занимал
     # до 10 секунд, а сохранение должно отвечать сразу
-    return {"service": service, "services": settings_snapshot()}
+    return {"service": service, "services": settings_snapshot(), "auth": auth}
 
 
 @router.get("/services")
@@ -900,42 +909,17 @@ def download_plan() -> dict[str, Any]:
 @router.post("/downloads/apply")
 def download_apply(db: Session = Depends(get_db)) -> dict[str, Any]:
     """Создаёт/обновляет управляемые профили и запоминает их id."""
-    arr_profiles.reset_format_cache()
-    plans = arr_profiles.plan_all()
-    applied: dict[str, Any] = {}
-    for key, plan in plans.items():
-        try:
-            applied[key] = arr_profiles.apply_plan(plan)
-        except UpstreamError as exc:
-            raise HTTPException(
-                status_code=502, detail=f"{plan['service']}: {exc.message}"
-            ) from exc
-
-    mapping = {
-        "movie_1080p": ("radarr_quality_profile_id", "radarr"),
-        "movie_4k": ("radarr_quality_profile_4k_id", "radarr"),
-        "movie_animation_1080p": (
-            "radarr_quality_profile_animation_id",
-            "radarr",
-        ),
-        "movie_animation_4k": (
-            "radarr_quality_profile_animation_4k_id",
-            "radarr",
-        ),
-        "movie_anime_1080p": ("radarr_quality_profile_anime_id", "radarr"),
-        "movie_anime_4k": ("radarr_quality_profile_anime_4k_id", "radarr"),
-        "series_1080p": ("sonarr_quality_profile_id", "sonarr"),
-        "series_720p": ("sonarr_quality_profile_720p_id", "sonarr"),
-        "series_4k": ("sonarr_quality_profile_4k_id", "sonarr"),
-        "series_anime_1080p": ("sonarr_quality_profile_anime_id", "sonarr"),
-        "series_anime_4k": ("sonarr_quality_profile_anime_4k_id", "sonarr"),
+    result = arr_profiles.apply_all(db)
+    if result["failed"] and not result["applied"]:
+        raise HTTPException(
+            status_code=502,
+            detail="; ".join(result["failed"].values()),
+        )
+    return {
+        "applied": result["applied"],
+        "failed": result["failed"],
+        "profiles": _download_settings().profiles,
     }
-    for key, (field, _service) in mapping.items():
-        if key in applied:
-            save_setting(db, field, int(applied[key]["id"]))
-
-
-    return {"applied": applied, "profiles": _download_settings().profiles}
 
 
 class QbittorrentPatch(BaseModel):

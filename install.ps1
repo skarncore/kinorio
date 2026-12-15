@@ -1,4 +1,4 @@
-﻿# CinePick: установка под ключ в Windows / WSL2.
+# CinePick: установка под ключ в Windows / WSL2.
 # Запуск: powershell -ExecutionPolicy Bypass -File .\install.ps1
 param(
     [switch]$Force,
@@ -89,6 +89,72 @@ function Set-Env([string]$key, [string]$value) {
     [IO.File]::WriteAllLines($path, $lines, (New-Object Text.UTF8Encoding($false)))
 }
 
+function Get-EnvValue([string]$key) {
+    $prefix = "$key="
+    $line = Get-EnvLines | Where-Object { $_.StartsWith($prefix) } | Select-Object -Last 1
+    if ($line) { return $line.Substring($prefix.Length) }
+    return ""
+}
+
+function Test-EnvPlaceholder([string]$value) {
+    return (-not $value) -or $value.StartsWith("<CHANGE_ME")
+}
+
+function Get-ArrKey([string]$service) {
+    for ($i = 0; $i -lt 45; $i++) {
+        $xml = Invoke-Compose ($composeArgs + @("exec", "-T", $service, "cat", "/config/config.xml")) 2>$null
+        $text = ($xml -join "`n")
+        if ($text -match "<ApiKey>([^<]+)</ApiKey>") { return $Matches[1] }
+        Start-Sleep -Seconds 2
+    }
+    return ""
+}
+
+# На обновлении .env мог остаться с <CHANGE_ME_*>: первая установка не успела
+# получить ключи, а повторный запуск раньше выходил до их извлечения. Мастер
+# видел пустые сервисы и не мог их подключить. Здесь ключи всегда сверяются с
+# config.xml, а bootstrap-токен перевыпускается, если остался заглушкой.
+function Sync-CompanionSecrets {
+    $changed = $false
+    if (Test-EnvPlaceholder (Get-EnvValue "SETUP_TOKEN")) {
+        $token = New-Hex 24
+        Set-Env SETUP_TOKEN $token
+        $changed = $true
+        Write-Host "  SETUP_TOKEN перевыпущен: $token"
+    }
+    if (Test-EnvPlaceholder (Get-EnvValue "QBITTORRENT_PASSWORD")) {
+        $pass = ""
+        for ($i = 0; $i -lt 30; $i++) {
+            $logs = (Invoke-Compose ($composeArgs + @("logs", "qbittorrent")) 2>&1) -join "`n"
+            if ($logs -match "temporary password is provided for this session: ([^\s]+)") {
+                $pass = $Matches[1]
+                break
+            }
+            Start-Sleep -Seconds 2
+        }
+        if ($pass) {
+            Set-Env QBITTORRENT_PASSWORD $pass
+            $changed = $true
+            Write-Host "  qbittorrent: пароль получен"
+        } else {
+            Write-Host "  qbittorrent: пароль не найден — укажите его в мастере"
+        }
+    }
+    foreach ($pair in @(@("prowlarr", "PROWLARR_API_KEY"), @("radarr", "RADARR_API_KEY"), @("sonarr", "SONARR_API_KEY"))) {
+        $key = Get-ArrKey $pair[0]
+        if ($key) {
+            if ((Get-EnvValue $pair[1]) -ne $key) {
+                Set-Env $pair[1] $key
+                $changed = $true
+            }
+            Write-Host "  $($pair[0]): API-ключ получен"
+        } else {
+            Write-Host "  $($pair[0]): ключ ещё не готов — введите в мастере"
+        }
+    }
+    return $changed
+}
+
 function Get-LanIp {
     # Берём интерфейс маршрута по умолчанию, иначе можно вернуть адрес
     # Hyper-V/WSL/VPN и напечатать недоступный URL.
@@ -159,53 +225,60 @@ $SetupToken = New-Hex 24
 $WebhookToken = New-Hex 24
 $SecretsKey = New-Fernet
 
-# Старый .env мог остаться скрытым/занятым после прерванного запуска.
-if (Test-Path .env) {
+# .env создаём только для свежей установки. Раньше этот блок выполнялся и при
+# -Update: он удалял рабочий .env и генерировал новые пароли и токены. В итоге
+# SETUP_TOKEN из вывода прошлой установки переставал подходить (мастер получал
+# 403), а API-ключи *arr оставались заглушками. Обновление обязано сохранять
+# секреты.
+if ($Force -or (-not $Update -and -not (Test-Path .env))) {
+    # Старый .env мог остаться скрытым/занятым после прерванного запуска.
+    if (Test-Path .env) {
+        (Get-Item -Force .env).Attributes = [IO.FileAttributes]::Normal
+        Remove-Item -Force .env -ErrorAction SilentlyContinue
+    }
+    Copy-Item .env.example .env -Force
     (Get-Item -Force .env).Attributes = [IO.FileAttributes]::Normal
-    Remove-Item -Force .env -ErrorAction SilentlyContinue
-}
-Copy-Item .env.example .env -Force
-(Get-Item -Force .env).Attributes = [IO.FileAttributes]::Normal
-Reset-EnvCache
-$ProjectName = if ($env:COMPOSE_PROJECT_NAME) { $env:COMPOSE_PROJECT_NAME } else { "cinepick" }
-Set-Env COMPOSE_PROJECT_NAME $ProjectName
-Set-Env APP_NAME CinePick
-Set-Env ENV production
-Set-Env HOST 0.0.0.0
-Set-Env PORT 8000
-Set-Env CORS_ORIGINS "http://${LanIp}:${WebPort},http://localhost:${WebPort}"
-Set-Env POSTGRES_DB cinepick
-Set-Env POSTGRES_USER cinepick
-Set-Env POSTGRES_PASSWORD $PgPass
-Set-Env MOCK_MODE auto
-Set-Env WEB_AUTH_USER cinepick
-Set-Env WEB_AUTH_PASSWORD $WebPass
-Set-Env WEB_ALLOW_ANONYMOUS false
-Set-Env SETUP_TOKEN $SetupToken
-Set-Env SECRETS_KEY $SecretsKey
-Set-Env WEBHOOK_TOKEN $WebhookToken
-Set-Env PUID "1000"
-Set-Env PGID "1000"
-Set-Env TZ "Europe/Moscow"
-Set-Env WEB_PORT $WebPort
-Set-Env PROWLARR_PORT $ProwlarrPort
-Set-Env RADARR_PORT $RadarrPort
-Set-Env SONARR_PORT $SonarrPort
-Set-Env QBITTORRENT_PORT $QbitPort
-Set-Env JELLYFIN_PORT $JellyfinPort
-Set-Env JELLYSEERR_PORT $JellyseerrPort
-Set-Env PROWLARR_URL "http://prowlarr:9696"
-Set-Env RADARR_URL "http://radarr:7878"
-Set-Env SONARR_URL "http://sonarr:8989"
-Set-Env JELLYFIN_URL "http://jellyfin:8096"
-Set-Env JELLYFIN_EXTERNAL_URL "http://${LanIp}:${JellyfinPort}"
-Set-Env JELLYSEERR_URL "http://jellyseerr:5055"
-Set-Env QBITTORRENT_URL "http://qbittorrent:8080"
-Set-Env QBITTORRENT_USERNAME admin
-Set-Env TORZNAB_INDEXERS "[]"
-Set-Env ENABLE_WORKER true
+    Reset-EnvCache
+    $ProjectName = if ($env:COMPOSE_PROJECT_NAME) { $env:COMPOSE_PROJECT_NAME } else { "cinepick" }
+    Set-Env COMPOSE_PROJECT_NAME $ProjectName
+    Set-Env APP_NAME CinePick
+    Set-Env ENV production
+    Set-Env HOST 0.0.0.0
+    Set-Env PORT 8000
+    Set-Env CORS_ORIGINS "http://${LanIp}:${WebPort},http://localhost:${WebPort}"
+    Set-Env POSTGRES_DB cinepick
+    Set-Env POSTGRES_USER cinepick
+    Set-Env POSTGRES_PASSWORD $PgPass
+    Set-Env MOCK_MODE auto
+    Set-Env WEB_AUTH_USER cinepick
+    Set-Env WEB_AUTH_PASSWORD $WebPass
+    Set-Env WEB_ALLOW_ANONYMOUS false
+    Set-Env SETUP_TOKEN $SetupToken
+    Set-Env SECRETS_KEY $SecretsKey
+    Set-Env WEBHOOK_TOKEN $WebhookToken
+    Set-Env PUID "1000"
+    Set-Env PGID "1000"
+    Set-Env TZ "Europe/Moscow"
+    Set-Env WEB_PORT $WebPort
+    Set-Env PROWLARR_PORT $ProwlarrPort
+    Set-Env RADARR_PORT $RadarrPort
+    Set-Env SONARR_PORT $SonarrPort
+    Set-Env QBITTORRENT_PORT $QbitPort
+    Set-Env JELLYFIN_PORT $JellyfinPort
+    Set-Env JELLYSEERR_PORT $JellyseerrPort
+    Set-Env PROWLARR_URL "http://prowlarr:9696"
+    Set-Env RADARR_URL "http://radarr:7878"
+    Set-Env SONARR_URL "http://sonarr:8989"
+    Set-Env JELLYFIN_URL "http://jellyfin:8096"
+    Set-Env JELLYFIN_EXTERNAL_URL "http://${LanIp}:${JellyfinPort}"
+    Set-Env JELLYSEERR_URL "http://jellyseerr:5055"
+    Set-Env QBITTORRENT_URL "http://qbittorrent:8080"
+    Set-Env QBITTORRENT_USERNAME admin
+    Set-Env TORZNAB_INDEXERS "[]"
+    Set-Env ENABLE_WORKER true
 
-New-Item -ItemType Directory -Force -Path data, media\movies, media\tv, downloads, data\jellyfin\config, data\jellyfin\cache | Out-Null
+    New-Item -ItemType Directory -Force -Path data, media\movies, media\tv, downloads, data\jellyfin\config, data\jellyfin\cache | Out-Null
+}
 
 $composeArgs = @("-f", "docker-compose.yml", "-f", "compose.install.yml")
 $allProfiles = @("--profile", "companions", "--profile", "extras", "--profile", "worker", "--profile", "jellyseerr")
@@ -300,8 +373,17 @@ if ($Update) {
     }
     Invoke-Compose ($composeArgs + @("--profile", "companions", "--profile", "extras", "--profile", "worker", "up", "-d", "--build"))
     Wait-Health | Out-Null
+    # Ключи и пароль qBittorrent могли так и остаться заглушками с первой
+    # установки: мастеру нечего подключать. Сверяем их с config.xml и
+    # пересоздаём api/worker, чтобы они прочитали обновлённый .env.
+    $secretsChanged = Sync-CompanionSecrets
+    if ($secretsChanged) {
+        Invoke-Compose ($composeArgs + @("up", "-d", "--force-recreate", "api", "worker")) | Out-Null
+        Wait-Health | Out-Null
+    }
     Wait-Web | Out-Null
     Write-Host "Обновление завершено."
+    Write-Host "  SETUP_TOKEN:  $(Get-EnvValue 'SETUP_TOKEN')"
     exit 0
 }
 
@@ -319,36 +401,9 @@ Write-Host "Запускаем CinePick и companion-сервисы…"
 Invoke-Compose ($composeArgs + @("--profile", "companions", "--profile", "extras", "--profile", "worker", "up", "-d", "--build"))
 if ($LASTEXITCODE -ne 0) { throw "docker compose завершился с ошибкой" }
 
-function Get-ArrKey([string]$service) {
-    for ($i = 0; $i -lt 45; $i++) {
-        $xml = Invoke-Compose ($composeArgs + @("exec", "-T", $service, "cat", "/config/config.xml")) 2>$null
-        $text = ($xml -join "`n")
-        if ($text -match "<ApiKey>([^<]+)</ApiKey>") { return $Matches[1] }
-        Start-Sleep -Seconds 2
-    }
-    return ""
-}
-
-$QbitPass = "adminadmin"
-for ($i = 0; $i -lt 30; $i++) {
-    $logs = (Invoke-Compose ($composeArgs + @("logs", "qbittorrent")) 2>&1) -join "`n"
-    if ($logs -match "temporary password is provided for this session: ([^\s]+)") {
-        $QbitPass = $Matches[1]
-        break
-    }
-    Start-Sleep -Seconds 2
-}
-Set-Env QBITTORRENT_PASSWORD $QbitPass
-
-foreach ($pair in @(@("prowlarr", "PROWLARR_API_KEY"), @("radarr", "RADARR_API_KEY"), @("sonarr", "SONARR_API_KEY"))) {
-    $key = Get-ArrKey $pair[0]
-    if ($key) {
-        Set-Env $pair[1] $key
-        Write-Host "  $($pair[0]): API-ключ получен"
-    } else {
-        Write-Host "  $($pair[0]): ключ ещё не готов — введите в мастере"
-    }
-}
+$null = Sync-CompanionSecrets
+$QbitPass = Get-EnvValue "QBITTORRENT_PASSWORD"
+if (-not $QbitPass) { $QbitPass = "adminadmin" }
 
 # api/worker прочитали .env при создании контейнера. После записи ключей
 # и пароля qBittorrent их нужно пересоздать, иначе мастер увидит старые значения.

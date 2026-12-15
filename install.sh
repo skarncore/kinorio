@@ -146,6 +146,85 @@ set_env() {
   mv "$tmp" .env
 }
 
+get_env() {
+  sed -n "s/^$1=//p" .env | tail -n1
+}
+
+is_placeholder() {
+  case "$1" in
+    "" | '<CHANGE_ME'*) return 0 ;;
+    *) return 1 ;;
+  esac
+}
+
+wait_key() {
+  service=$1
+  i=0
+  while [ "$i" -lt 45 ]; do
+    # shellcheck disable=SC2086
+    key=$($COMPOSE $COMPOSE_ARGS exec -T "$service" sh -c \
+      "sed -n 's:.*<ApiKey>\\(.*\\)</ApiKey>.*:\\1:p' /config/config.xml" 2>/dev/null | tr -d '\r' | head -n1)
+    if [ -n "$key" ]; then
+      printf '%s' "$key"
+      return 0
+    fi
+    i=$((i + 1))
+    sleep 2
+  done
+  return 1
+}
+
+# На обновлении .env мог остаться с <CHANGE_ME_*>: первая установка не успела
+# получить ключи, а повторный запуск раньше выходил до их извлечения. Мастер
+# видел пустые сервисы и не мог их подключить. Здесь ключи всегда сверяются с
+# config.xml, а bootstrap-токен перевыпускается, если остался заглушкой.
+sync_companion_secrets() {
+  changed=0
+  if is_placeholder "$(get_env SETUP_TOKEN)"; then
+    token=$(rand_hex 24)
+    set_env SETUP_TOKEN "$token"
+    changed=1
+    echo "  SETUP_TOKEN перевыпущен: $token"
+  fi
+  if is_placeholder "$(get_env QBITTORRENT_PASSWORD)"; then
+    qbit_pass=""
+    i=0
+    while [ "$i" -lt 30 ]; do
+      # shellcheck disable=SC2086
+      found=$($COMPOSE $COMPOSE_ARGS logs qbittorrent 2>&1 | \
+        sed -n 's/.*temporary password is provided for this session: //p' | tail -n1 | tr -d '\r')
+      if [ -n "$found" ]; then
+        qbit_pass=$found
+        break
+      fi
+      i=$((i + 1))
+      sleep 2
+    done
+    if [ -n "$qbit_pass" ]; then
+      set_env QBITTORRENT_PASSWORD "$qbit_pass"
+      changed=1
+      echo "  qbittorrent: пароль получен"
+    else
+      echo "  qbittorrent: пароль не найден — укажите его в мастере"
+    fi
+  fi
+  for pair in prowlarr:PROWLARR_API_KEY radarr:RADARR_API_KEY sonarr:SONARR_API_KEY; do
+    service=${pair%%:*}
+    var=${pair##*:}
+    key=$(wait_key "$service" || true)
+    if [ -n "$key" ]; then
+      if [ "$(get_env "$var")" != "$key" ]; then
+        set_env "$var" "$key"
+        changed=1
+      fi
+      echo "  $service: API-ключ получен"
+    else
+      echo "  $service: ключ ещё не готов — введите его в мастере настройки"
+    fi
+  done
+  [ "$changed" -eq 1 ]
+}
+
 PUID=${PUID:-$(id -u)}
 PGID=${PGID:-$(id -g)}
 TZ=${TZ:-Europe/Moscow}
@@ -270,8 +349,17 @@ if [ "$MODE" = "update" ]; then
   # shellcheck disable=SC2086
   $COMPOSE $COMPOSE_ARGS --profile companions --profile extras --profile worker up -d --build
   wait_health
+  # Ключи и пароль qBittorrent могли так и остаться заглушками с первой
+  # установки: мастеру нечего подключать. Сверяем их с config.xml и
+  # пересоздаём api/worker, чтобы они прочитали обновлённый .env.
+  if sync_companion_secrets; then
+    # shellcheck disable=SC2086
+    $COMPOSE $COMPOSE_ARGS up -d --force-recreate api worker >/dev/null
+    wait_health || true
+  fi
   wait_web || true
   echo "Обновление завершено."
+  echo "  SETUP_TOKEN:  $(get_env SETUP_TOKEN)"
   exit 0
 fi
 
@@ -331,49 +419,9 @@ echo "Запускаем CinePick и companion-сервисы…"
 # shellcheck disable=SC2086
 $COMPOSE $COMPOSE_ARGS --profile companions --profile extras --profile worker up -d --build
 
-wait_key() {
-  service=$1
-  i=0
-  while [ "$i" -lt 45 ]; do
-    # shellcheck disable=SC2086
-    key=$($COMPOSE $COMPOSE_ARGS exec -T "$service" sh -c \
-      "sed -n 's:.*<ApiKey>\\(.*\\)</ApiKey>.*:\\1:p' /config/config.xml" 2>/dev/null | tr -d '\r' | head -n1)
-    if [ -n "$key" ]; then
-      printf '%s' "$key"
-      return 0
-    fi
-    i=$((i + 1))
-    sleep 2
-  done
-  return 1
-}
-
-QBIT_PASS=adminadmin
-i=0
-while [ "$i" -lt 30 ]; do
-  # shellcheck disable=SC2086
-  found=$($COMPOSE $COMPOSE_ARGS logs qbittorrent 2>&1 | \
-    sed -n 's/.*temporary password is provided for this session: //p' | tail -n1 | tr -d '\r')
-  if [ -n "$found" ]; then
-    QBIT_PASS=$found
-    break
-  fi
-  i=$((i + 1))
-  sleep 2
-done
-set_env QBITTORRENT_PASSWORD "$QBIT_PASS"
-
-for pair in prowlarr:PROWLARR_API_KEY radarr:RADARR_API_KEY sonarr:SONARR_API_KEY; do
-  service=${pair%%:*}
-  var=${pair##*:}
-  key=$(wait_key "$service" || true)
-  if [ -n "$key" ]; then
-    set_env "$var" "$key"
-    echo "  $service: API-ключ получен"
-  else
-    echo "  $service: ключ ещё не готов — введите его в мастере настройки"
-  fi
-done
+sync_companion_secrets || true
+QBIT_PASS=$(get_env QBITTORRENT_PASSWORD)
+QBIT_PASS=${QBIT_PASS:-adminadmin}
 
 # api/worker прочитали .env при создании контейнера. После записи ключей
 # и пароля qBittorrent их нужно пересоздать, иначе мастер увидит старые значения.
