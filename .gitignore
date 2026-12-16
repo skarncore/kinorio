@@ -1,0 +1,66 @@
+# macOS
+.DS_Store
+
+# Editors
+.idea/
+.vscode/
+*.swp
+
+# Secrets
+.env
+.env.*
+!.env.example
+
+# Python
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.ruff_cache/
+htmlcov/
+.coverage
+
+# Node / frontend
+node_modules/
+dist/
+
+# Local data (SQLite, cache, uploads)
+data/
+*.db
+*.db-wal
+*.db-shm
+
+# Installer media/downloads (root only; docs/media остаётся в git)
+/media/
+/downloads/
+
+# Logs
+*.log
+
+# aiplat local state
+.aiplat/
+
+# Android TV (Gradle)
+android/cinepick-tv/.gradle/
+android/cinepick-tv/.tooling/
+android/cinepick-tv/out/
+android/cinepick-tv/local.properties
+
+# Database dumps
+backups/
+
+# Public build artifacts
+android/cinepick-tv/build/
+android/cinepick-tv/out/
+android/cinepick-tv/.gradle/
+android/cinepick-tv/.tooling/
+android/cinepick-tv/local.properties
+android/cinepick-tv/*.apk
+android/cinepick-tv/*.apk.idsig
+android/cinepick-tv/debug.keystore
+android/cinepick-tv/version.json
+*.class
+*.dex
+patches/
+presentation/

@@ -1,0 +1,53 @@
+<!doctype html>
+<html lang="ru">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+    <meta name="theme-color" content="#0b0b0f" />
+    <meta name="description" content="Kinorio — три трейлера, один выбор. Помощник для домашнего медиасервера." />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <link rel="manifest" href="/manifest.webmanifest" />
+    <title>Kinorio — три трейлера, один выбор</title>
+      <link rel="preconnect" href="https://www.youtube.com" />
+    <link rel="preconnect" href="https://i.ytimg.com" />
+  </head>
+  <body>
+    <script>
+      // масштаб интерфейса: выбор из настроек, иначе обычный.
+      // ?scale=compact|l нормальный вариант для проверки без сохранения.
+      (function () {
+        var scale = null;
+        try {
+          scale = localStorage.getItem("kinorio.uiScale");
+        } catch (e) {}
+        if (!scale) {
+          try {
+            scale = new URLSearchParams(location.search).get("scale");
+          } catch (e) {}
+        }
+        if (scale === "large") scale = "medium";
+        var allowed = { compact: 1, normal: 1, medium: 1 };
+        document.documentElement.setAttribute(
+          "data-scale",
+          allowed[scale] ? scale : "normal",
+        );
+        var text = null;
+        try {
+          text = localStorage.getItem("kinorio.textSize");
+        } catch (e) {}
+        if (!text) {
+          try {
+            text = new URLSearchParams(location.search).get("text");
+          } catch (e) {}
+        }
+        var textAllowed = { small: 1, normal: 1, large: 1, xlarge: 1, xxlarge: 1 };
+        document.documentElement.setAttribute(
+          "data-text",
+          textAllowed[text] ? text : "normal",
+        );
+      })();
+    </script>
+    <div id="root"></div>
+    <script type="module" src="/src/main.tsx"></script>
+  </body>
+</html>

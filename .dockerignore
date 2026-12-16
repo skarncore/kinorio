@@ -1,0 +1,22 @@
+# Контекст сборки api/worker — корень репозитория (нужен VERSION).
+# Всё, что не участвует в образе, в контекст не отправляем.
+.git
+.gitignore
+.venv
+.pytest_cache
+.ruff_cache
+.env
+.env.*
+data
+frontend
+android
+docs
+patches
+presentation
+.DS_Store
+*.db
+
+# macOS AppleDouble: ломают Alembic (null bytes). Шаблон с ** — иначе
+# правило действует только в корне контекста, а ._*.py лежат в подпапках.
+**/._*
+**/.DS_Store
