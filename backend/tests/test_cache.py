@@ -66,6 +66,20 @@ def test_invalidate_service():
     assert cache.contains("lib") is False
 
 
+def test_get_many_returns_only_fresh_values():
+    cache.set("iptv", "many-a", {"ok": True}, ttl=60)
+    cache.set("iptv", "many-b", {"ok": False}, ttl=60)
+    cache.set("iptv", "many-expired", {"ok": True}, ttl=60)
+    with SessionLocal() as db:
+        row = db.scalar(select(ApiCache).where(ApiCache.key == "many-expired"))
+        row.expires_at = utcnow() - timedelta(seconds=1)
+        db.commit()
+
+    values = cache.get_many(["many-a", "many-b", "many-expired", "many-missing"])
+
+    assert values == {"many-a": {"ok": True}, "many-b": {"ok": False}}
+
+
 def test_expired_get_does_not_write():
     cache.set("tmdb", "expired-keep", {"a": 1}, ttl=60)
     with SessionLocal() as db:

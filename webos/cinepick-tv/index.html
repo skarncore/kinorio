@@ -1,0 +1,64 @@
+<!doctype html>
+<html lang="ru">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1" />
+    <title>CinePick</title>
+    <link rel="stylesheet" href="styles.css" />
+  </head>
+  <body>
+    <main id="setup" class="screen setup-screen">
+      <div class="setup-card">
+        <p class="eyebrow">CinePick для LG webOS</p>
+        <h1>Адрес сервера</h1>
+        <p class="muted">
+          Укажите адрес, по которому открывается CinePick в браузере,
+          например <code>http://192.0.2.10:8088</code>.
+        </p>
+        <form id="setup-form" novalidate>
+          <input
+            id="server-url"
+            class="server-input"
+            type="url"
+            inputmode="url"
+            autocomplete="off"
+            spellcheck="false"
+            placeholder="http://192.0.2.10:8088"
+            aria-label="Адрес сервера CinePick"
+          />
+          <button id="setup-submit" class="primary-button" type="submit">
+            Подключиться
+          </button>
+        </form>
+        <p id="setup-error" class="error-text" role="alert"></p>
+      </div>
+    </main>
+
+    <main id="app-view" class="screen app-view hidden">
+      <iframe
+        id="app-frame"
+        name="cinepick-webos"
+        title="CinePick"
+        allow="autoplay; fullscreen"
+        allowfullscreen
+      ></iframe>
+    </main>
+
+    <section id="player" class="player hidden" tabindex="-1" aria-label="Плеер">
+      <video id="video" playsinline webkit-playsinline></video>
+      <div id="player-head" class="player-head">
+        <span id="player-title" class="player-title"></span>
+      </div>
+      <div id="player-status" class="player-status" role="status"></div>
+      <div id="player-bottom" class="player-bottom">
+        <div id="player-time" class="player-time">00:00 / 00:00</div>
+        <div class="player-bar"><div id="player-fill" class="player-fill"></div></div>
+        <div class="player-hint">
+          OK — пауза · ←/→ — ±10 с · Back — выход
+        </div>
+      </div>
+    </section>
+
+    <script src="app.js"></script>
+  </body>
+</html>

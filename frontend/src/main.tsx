@@ -6,8 +6,13 @@ import { api } from "./api";
 import { ConfigProvider } from "./config";
 import SetupPage from "./pages/SetupPage";
 import { DesignProvider } from "./designs/DesignProvider";
+import { installWebosBridge } from "./webosBridge";
 import "./styles.css";
 import "./designs/designs.css";
+
+// В webOS-оболочке страница открыта во фрейме: ставим мост до isTv,
+// чтобы интерфейс сразу включил ТВ-режим и кнопки «Включить».
+installWebosBridge();
 
 // На ТВ интерфейс крупный (24px корень), на десктопе — плотнее (zoom 2/3).
 // Мост CinePickNative есть только в WebView приложения для ТВ.

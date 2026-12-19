@@ -223,3 +223,46 @@ def test_library_sort_orders(client, monkeypatch):
         "Мультфильм",
         "Сериал",
     ]
+
+
+def test_library_search_ignores_yo_and_case(client, monkeypatch):
+    from app.routers import library as library_module
+
+    class FakeJellyfin:
+        def library(self):
+            return {
+                1: {
+                    "item_id": "a",
+                    "type": "Movie",
+                    "media_type": "movie",
+                    "name": "Звёздные войны: Эпизод 4",
+                    "original_title": "Star Wars",
+                    "year": 1977,
+                    "genres": ["Science Fiction"],
+                    "added_at": "2026-03-01T00:00:00Z",
+                },
+                2: {
+                    "item_id": "b",
+                    "type": "Movie",
+                    "media_type": "movie",
+                    "name": "Звездные бойцы",
+                    "original_title": "Star Fighters",
+                    "year": 2020,
+                    "genres": [],
+                    "added_at": "2026-02-01T00:00:00Z",
+                },
+            }
+
+        def deep_link(self, item_id):
+            return f"http://jellyfin/{item_id}"
+
+    monkeypatch.setattr(library_module, "jellyfin", lambda: FakeJellyfin())
+
+    no_yo = client.get("/api/library/items?q=звездные войны").json()
+    assert [item["title"] for item in no_yo["items"]] == ["Звёздные войны: Эпизод 4"]
+
+    with_yo = client.get("/api/library/items?q=звёздные").json()
+    assert {item["title"] for item in with_yo["items"]} == {
+        "Звёздные войны: Эпизод 4",
+        "Звездные бойцы",
+    }

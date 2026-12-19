@@ -509,6 +509,58 @@ def _worker_row(db, tmdb_id=603):
     return row
 
 
+def test_preview_cpu_affinity_parse_and_apply(monkeypatch):
+    assert preview_worker.parse_cpu_affinity("6,7") == {6, 7}
+    assert preview_worker.parse_cpu_affinity("6-7") == {6, 7}
+    assert preview_worker.parse_cpu_affinity("") == set()
+    for bad in ("a", "7-6", "-1", "6-"):
+        try:
+            preview_worker.parse_cpu_affinity(bad)
+        except ValueError:
+            continue
+        raise AssertionError(f"ожидалась ошибка для {bad!r}")
+
+    calls: dict[str, object] = {}
+
+    def fake_nice(delta: int) -> int:
+        current = int(calls.get("nice", 0))
+        calls["nice"] = current + delta
+        return int(calls["nice"])
+
+    def fake_run(cmd, **kwargs):
+        calls["ionice"] = cmd
+
+    def fake_setaffinity(pid: int, cpus: set[int]) -> None:
+        assert pid == 0
+        calls["affinity"] = set(cpus)
+
+    monkeypatch.setattr(preview_worker.os, "nice", fake_nice)
+    monkeypatch.setattr(preview_worker.shutil, "which", lambda name: "/usr/bin/ionice")
+    monkeypatch.setattr(preview_worker.subprocess, "run", fake_run)
+    monkeypatch.setattr(
+        preview_worker.os, "sched_setaffinity", fake_setaffinity, raising=False
+    )
+    monkeypatch.setattr(
+        preview_worker.os, "sched_getaffinity", lambda pid: {6, 7}, raising=False
+    )
+    settings = SimpleNamespace(
+        preview_nice=19, preview_io_idle=True, preview_cpu_affinity="6-7"
+    )
+    applied = preview_worker.apply_process_limits(settings)
+    assert applied == {"nice": 19, "ionice": "idle", "cpu_affinity": [6, 7]}
+    assert calls["affinity"] == {6, 7}
+    assert calls["ionice"][:3] == ["/usr/bin/ionice", "-c", "3"]
+
+    # Пустой список ядер — affinity не трогаем; ошибки не роняют воркер.
+    calls.clear()
+    settings = SimpleNamespace(
+        preview_nice=19, preview_io_idle=False, preview_cpu_affinity="bad"
+    )
+    applied = preview_worker.apply_process_limits(settings)
+    assert "cpu_affinity" not in applied
+    assert "affinity" not in calls
+
+
 def test_preview_worker_processes_job_and_revalidates(db, tmp_path, monkeypatch):
     media = tmp_path / "matrix.mkv"
     media.write_bytes(b"source-v1")
@@ -687,3 +739,75 @@ def test_preview_worker_resets_stale_processing_on_start(db):
     db.refresh(row)
     assert row.status == "pending"
     assert preview_worker.reset_stale_processing(db) == 0
+
+
+def test_analyze_zone_single_pass_with_audio(monkeypatch):
+    frame_size = ps.FRAME_WIDTH * ps.FRAME_HEIGHT
+    frame_a = bytes([40]) * frame_size
+    frame_b = bytes([200]) * frame_size
+    calls: list[list[str]] = []
+
+    def fake_run(cmd, **kwargs):
+        calls.append(cmd)
+        assert kwargs["capture_output"] is True
+        return SimpleNamespace(
+            returncode=0,
+            stdout=frame_a + frame_b,
+            stderr="silence_start: 1.5\nsilence_end: 4.0\n",
+        )
+
+    monkeypatch.setattr(ps.subprocess, "run", fake_run)
+    metrics = ps.analyze_zone(
+        "/media/movie.mkv", 10.0, 30.0, has_audio=True, ffmpeg_bin="ffmpeg"
+    )
+    assert len(calls) == 1, "видео и звук должны анализироваться одним проходом"
+    cmd = calls[0]
+    assert "silencedetect=noise=-40dB:d=0.5" in " ".join(cmd)
+    assert "[0:v]" in " ".join(cmd)
+    assert "rawvideo" in cmd
+    assert metrics.audio_known is True
+    assert metrics.silence == [(1.5, 4.0)]
+    assert len(metrics.brightness) == 2
+    assert metrics.fps == 2.0
+
+
+def test_analyze_zone_falls_back_to_video_only_when_audio_fails(monkeypatch):
+    frame_size = ps.FRAME_WIDTH * ps.FRAME_HEIGHT
+    calls: list[list[str]] = []
+
+    def fake_run(cmd, **kwargs):
+        calls.append(cmd)
+        if "silencedetect=noise=-40dB:d=0.5" in " ".join(cmd):
+            return SimpleNamespace(returncode=1, stdout=b"", stderr="no audio")
+        return SimpleNamespace(
+            returncode=0, stdout=bytes([100]) * frame_size, stderr=""
+        )
+
+    monkeypatch.setattr(ps.subprocess, "run", fake_run)
+    metrics = ps.analyze_zone("/media/movie.mkv", 0.0, 15.0, has_audio=True)
+    assert len(calls) == 2
+    assert metrics.audio_known is False
+    assert metrics.silence == []
+    assert len(metrics.brightness) == 1
+
+
+def test_detect_content_crop_tolerates_non_utf8_ffmpeg_output(monkeypatch):
+    from app.services import preview_render as pr
+
+    calls: list[dict] = []
+    monkeypatch.setattr(
+        pr, "_source_size", lambda path, ffprobe_bin="ffprobe": (1920, 1080)
+    )
+
+    def fake_run(cmd, **kwargs):
+        calls.append(kwargs)
+        return SimpleNamespace(
+            returncode=0,
+            stdout="",
+            stderr="crop=1920:804:0:138\n",
+        )
+
+    monkeypatch.setattr(pr.subprocess, "run", fake_run)
+    crop = pr.detect_content_crop("/media/movie.mkv", [10.0], threads=2)
+    assert crop == (1920, 804, 0, 138)
+    assert calls and calls[0]["errors"] == "replace"

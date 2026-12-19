@@ -3,6 +3,7 @@ from __future__ import annotations
 import base64
 import gzip
 import hashlib
+import logging
 import re
 import threading
 import time
@@ -18,6 +19,8 @@ from ..http import UpstreamError, get_http
 from ..mocks import fixtures
 from . import iptv_epg, net_guard
 from .base import cached_call
+
+log = logging.getLogger(__name__)
 
 MSK = timezone(timedelta(hours=3))
 
@@ -569,9 +572,31 @@ def probe_stream(url: str, *, force: bool = False) -> dict[str, Any]:
         return value
 
 
+def _probe_key(url: str) -> str:
+    return make_key("iptv", "probe3", url)
+
+
+_probe_local = threading.local()
+_MISSING = object()
+
+
+def _prefetch_probes(urls: set[str]) -> dict[str, dict[str, Any]]:
+    """Все статусы проб для набора URL одним запросом к api_cache."""
+    by_key = {url: _probe_key(url) for url in urls}
+    loaded = cache.get_many(list(by_key.values()))
+    return {
+        url: value
+        for url, key in by_key.items()
+        if isinstance((value := loaded.get(key)), dict)
+    }
+
+
 def cached_probe(url: str) -> dict[str, Any] | None:
     """Только чтение результата проверки, без сетевого запроса."""
-    value = cache.get(make_key("iptv", "probe3", url))
+    prefetched = getattr(_probe_local, "values", None)
+    if prefetched is not None:
+        return prefetched.get(url)
+    value = cache.get(_probe_key(url))
     return value if isinstance(value, dict) else None
 
 
@@ -930,44 +955,62 @@ def _all_channels(apply_checks: bool = True) -> list[tuple[Channel, str]]:
 
     prepared: list[tuple[Channel, str]] = []
     federal_seen: set[str] = set()
-    for entry in entries.values():
-        base: Channel = entry["channel"]
-        streams: list[Stream] = entry["streams"]
-        for stream in streams:
-            _apply_probe(stream, apply_checks)
-        if apply_checks:
-            # мёртвые потоки в список не попадают; канал остаётся со
-            # статусом «недоступен», если живых потоков не осталось
-            alive = [stream for stream in streams if stream.availability != "offline"]
-            if alive:
-                streams = alive
+    previous_prefetch = getattr(_probe_local, "values", _MISSING)
+    if apply_checks:
+        # один запрос к api_cache на все потоки вместо сотен чтений в цикле
+        urls = {
+            stream.url
+            for entry in entries.values()
+            for stream in entry["streams"]
+        }
+        _probe_local.values = _prefetch_probes(urls)
+    try:
+        for entry in entries.values():
+            base: Channel = entry["channel"]
+            streams: list[Stream] = entry["streams"]
+            for stream in streams:
+                _apply_probe(stream, apply_checks)
+            if apply_checks:
+                # мёртвые потоки в список не попадают; канал остаётся со
+                # статусом «недоступен», если живых потоков не осталось
+                alive = [stream for stream in streams if stream.availability != "offline"]
+                if alive:
+                    streams = alive
 
-        group = base.group
-        federal = group != GEO_GROUP and _is_federal(base.name)
-        if federal:
-            key = _federal_key(base.name)
-            if key in federal_seen:
-                continue
-            federal_seen.add(key)
-            group = FEDERAL_GROUP
-        best = _best_stream(streams) or streams[0]
-        prepared.append(
-            (
-                Channel(
-                    id=base.id,
-                    name=base.name,
-                    group=group,
-                    logo=base.logo,
-                    url=best.url,
-                    tvg_id=base.tvg_id,
-                    quality=best.resolution,
-                    bitrate=best.bitrate,
-                    format=best.stream_type,
-                    streams=streams,
-                ),
-                entry["source"],
+            group = base.group
+            federal = group != GEO_GROUP and _is_federal(base.name)
+            if federal:
+                key = _federal_key(base.name)
+                if key in federal_seen:
+                    continue
+                federal_seen.add(key)
+                group = FEDERAL_GROUP
+            best = _best_stream(streams) or streams[0]
+            prepared.append(
+                (
+                    Channel(
+                        id=base.id,
+                        name=base.name,
+                        group=group,
+                        logo=base.logo,
+                        url=best.url,
+                        tvg_id=base.tvg_id,
+                        quality=best.resolution,
+                        bitrate=best.bitrate,
+                        format=best.stream_type,
+                        streams=streams,
+                    ),
+                    entry["source"],
+                )
             )
-        )
+    finally:
+        if previous_prefetch is _MISSING:
+            try:
+                del _probe_local.values
+            except AttributeError:
+                pass
+        else:
+            _probe_local.values = previous_prefetch
 
     def rank(item: tuple[Channel, str]) -> tuple[int, str, str]:
         group = item[0].group or "Прочее"
@@ -1079,7 +1122,53 @@ def _maybe_warm_logos(items: list[dict[str, Any]]) -> None:
     warm_logos(items, limit=30)
 
 
-def channels() -> list[dict[str, Any]]:
+CHANNELS_FRESH_TTL = 60
+CHANNELS_STALE_TTL = 3600
+_channels_lock = threading.Lock()
+_channels_inflight: set[str] = set()
+
+
+def _channels_keys() -> tuple[str, str]:
+    settings = get_settings()
+    parts = (
+        "channels-v1",
+        _source_key(settings.iptv_playlist_url),
+        _source_key(settings.iptv_catalog_url),
+        _source_key(settings.iptv_epg_url),
+        bool(settings.iptv_catalog_enabled),
+        datetime.now(MSK).date().isoformat(),
+    )
+    return make_key("iptv", *parts), make_key("iptv", *parts, "last")
+
+
+def _store_channels(
+    fresh_key: str, stale_key: str, result: list[dict[str, Any]]
+) -> None:
+    cache.set("iptv", fresh_key, result, CHANNELS_FRESH_TTL)
+    cache.set("iptv", stale_key, result, CHANNELS_STALE_TTL)
+
+
+def _refresh_channels_async(fresh_key: str, stale_key: str) -> None:
+    with _channels_lock:
+        if fresh_key in _channels_inflight:
+            return
+        _channels_inflight.add(fresh_key)
+
+    def run() -> None:
+        try:
+            result = _build_channels()
+            if result:
+                _store_channels(fresh_key, stale_key, result)
+        except Exception:
+            log.warning("iptv channels refresh failed", exc_info=True)
+        finally:
+            with _channels_lock:
+                _channels_inflight.discard(fresh_key)
+
+    threading.Thread(target=run, name="iptv-channels", daemon=True).start()
+
+
+def _build_channels() -> list[dict[str, Any]]:
     """Каналы плейлиста и каталога + «сейчас» и «далее» из программы."""
     parsed = _all_channels()
     if not parsed:
@@ -1121,6 +1210,35 @@ def channels() -> list[dict[str, Any]]:
             }
         )
     _maybe_warm_logos(result)
+    return result
+
+
+def channels() -> list[dict[str, Any]]:
+    """Готовый список каналов из кэша; сборка — только на холодном старте.
+
+    Свежая копия живёт минуту (как Cache-Control ответа), дальше отдаём
+    прошлую и пересобираем в фоне, чтобы страница не ждала EPG и пробы.
+    """
+    if get_settings().is_mock:
+        return _build_channels()
+
+    fresh_key, stale_key = _channels_keys()
+    cached = cache.get(fresh_key)
+    if isinstance(cached, list):
+        return cached
+
+    stale = cache.get(stale_key)
+    if isinstance(stale, list):
+        _refresh_channels_async(fresh_key, stale_key)
+        return stale
+
+    with _channels_lock:
+        cached = cache.get(fresh_key)
+        if isinstance(cached, list):
+            return cached
+    result = _build_channels()
+    if result:
+        _store_channels(fresh_key, stale_key, result)
     return result
 
 

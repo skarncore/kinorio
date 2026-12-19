@@ -6,9 +6,9 @@
 [English](README.en.md) | Русский
 
 **Домашний кинотеатр, в котором хочется смотреть.**
-Self-hosted веб- и Android TV-интерфейс для Jellyfin, Radarr, Sonarr,
-Prowlarr и qBittorrent: медиатека, поиск, календарь, IPTV, заявки и
-нативный плеер для телевизора.
+Self-hosted веб-интерфейс для Jellyfin, Radarr, Sonarr, Prowlarr и
+qBittorrent с клиентами для Android TV и LG webOS: медиатека, поиск,
+календарь, IPTV, заявки и нативный плеер для телевизора.
 
 CinePick не заменяет Jellyfin, Radarr, Sonarr или Prowlarr. Он собирает их
 в один TV-friendly интерфейс, чтобы фильм можно было найти, выбрать и
@@ -27,6 +27,11 @@ CinePick не заменяет Jellyfin, Radarr, Sonarr или Prowlarr. Он с
 - **Нативный плеер для Android TV.** Media3/ExoPlayer, AFR, AC-3/E-AC3,
   выбор аудиодорожек и субтитров, серии, продолжение с места, повтор при
   ошибке декодера или источника.
+- **Клиент для LG webOS (экспериментально).** Оболочка для webOS 5.0+
+  открывает веб-интерфейс CinePick и играет библиотечные фильмы и серии
+  через системный `<video>`; установка через `.ipk` и автоустановщик,
+  который сам скачивает зависимости. На реальном телевизоре ещё не
+  проверялось.
 - **Медиатека с фильтрами.** Качество, жанры, годы, аудиодорожки, поиск,
   бесконечная прокрутка. Видно, что уже есть на диске, а что нет.
 - **Популярное и категории.** Фильмы, сериалы, мультфильмы и аниме —
@@ -72,6 +77,7 @@ flowchart LR
     Q[qBittorrent] --> C
     C --> W[Web / PWA]
     C --> T[Android TV]
+    C --> L[LG webOS]
 ```
 
 ## Совсем с нуля
@@ -158,6 +164,7 @@ docker compose -f docker-compose.yml up -d --build
 | **Jellyseerr** | опциональные заявки |
 | **qBittorrent** | прогресс загрузок |
 | **Android TV** | нативный Media3-плеер |
+| **LG webOS** | приложение-оболочка (экспериментально) |
 
 Лицензии и условия сторонних сервисов — в [THIRD_PARTY.md](THIRD_PARTY.md).
 CinePick не связан с ними и не является официальным клиентом.
@@ -199,8 +206,9 @@ cd frontend && npm ci && npm test && npm run build
 
 | Приложение | Источник | Сейчас |
 |---|---|---|
-| Server/Web | `VERSION` | `1.36.0` |
+| Server/Web | `VERSION` | `1.37.0` |
 | Android TV | `android/cinepick-tv/version` | `1.0.111` |
+| webOS TV | `webos/cinepick-tv/appinfo.json` | `0.1.3` |
 
 ## Сторонние сервисы
 

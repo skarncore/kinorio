@@ -15,6 +15,9 @@ from __future__ import annotations
 
 import hashlib
 import logging
+import os
+import shutil
+import subprocess
 import time
 from datetime import datetime
 from pathlib import Path
@@ -38,6 +41,94 @@ log = logging.getLogger(__name__)
 
 _FFMPEG = "ffmpeg"
 _FFPROBE = "ffprobe"
+
+
+def parse_cpu_affinity(value: str | None) -> set[int]:
+    """Разобрать список ядер CPU: "6,7" или "6-7"."""
+    cpus: set[int] = set()
+    for part in (value or "").split(","):
+        part = part.strip()
+        if not part:
+            continue
+        if "-" in part:
+            start_text, _, end_text = part.partition("-")
+            try:
+                start, end = int(start_text), int(end_text)
+            except ValueError as exc:
+                raise ValueError(f"некорректный диапазон ядер: {part}") from exc
+            if start < 0 or end < start:
+                raise ValueError(f"некорректный диапазон ядер: {part}")
+            cpus.update(range(start, end + 1))
+        else:
+            try:
+                cpu = int(part)
+            except ValueError as exc:
+                raise ValueError(f"некорректный номер ядра: {part}") from exc
+            if cpu < 0:
+                raise ValueError(f"некорректный номер ядра: {part}")
+            cpus.add(cpu)
+    return cpus
+
+
+def apply_process_limits(settings=None) -> dict[str, object]:
+    """Понизить приоритет preview-воркера, чтобы Jellyfin получал ресурсы первым.
+
+    nice и класс I/O наследуются дочерними ffmpeg; affinity ограничивает
+    набор ядер, если задан PREVIEW_CPU_AFFINITY. Ошибки не роняют воркер.
+    """
+    settings = settings or get_settings()
+    applied: dict[str, object] = {}
+    target_nice = max(
+        -20, min(19, int(getattr(settings, "preview_nice", 19) or 0))
+    )
+    try:
+        current = os.nice(0)
+        if target_nice > current:
+            os.nice(target_nice - current)
+        applied["nice"] = os.nice(0)
+    except OSError:
+        log.warning("preview: не удалось выставить nice=%s", target_nice, exc_info=True)
+    if getattr(settings, "preview_io_idle", True):
+        ionice = shutil.which("ionice")
+        if ionice:
+            try:
+                subprocess.run(
+                    [ionice, "-c", "3", "-p", str(os.getpid())],
+                    check=False,
+                    capture_output=True,
+                    timeout=5,
+                )
+                applied["ionice"] = "idle"
+            except (OSError, subprocess.TimeoutExpired):
+                log.warning("preview: не удалось выставить ionice idle", exc_info=True)
+        else:
+            log.warning("preview: ionice не найден, приоритет I/O не изменён")
+    raw_affinity = str(getattr(settings, "preview_cpu_affinity", "") or "").strip()
+    if raw_affinity:
+        try:
+            cpus = parse_cpu_affinity(raw_affinity)
+            if cpus:
+                if hasattr(os, "sched_setaffinity"):
+                    os.sched_setaffinity(0, cpus)
+                    actual = (
+                        sorted(os.sched_getaffinity(0))
+                        if hasattr(os, "sched_getaffinity")
+                        else sorted(cpus)
+                    )
+                    applied["cpu_affinity"] = actual
+                else:
+                    log.warning("preview: sched_setaffinity недоступен")
+        except (OSError, ValueError):
+            log.warning(
+                "preview: не удалось применить PREVIEW_CPU_AFFINITY=%s",
+                raw_affinity,
+                exc_info=True,
+            )
+    log.info(
+        "preview worker limits: %s",
+        list(applied.items()) if applied else "unchanged",
+    )
+    return applied
 
 
 def mapped_sources(row: TitlePreview) -> list[dict]:
@@ -274,6 +365,7 @@ def maintenance(db: Session) -> None:
 
 def run_worker_forever() -> None:  # pragma: no cover - цикл контейнера
     settings = get_settings()
+    apply_process_limits(settings)
     init_db()
     try:
         from .runtime_settings import load_overrides

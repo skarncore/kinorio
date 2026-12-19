@@ -253,3 +253,33 @@ def test_playback_seasons_groups_episodes(monkeypatch):
     assert [episode["number"] for episode in data["seasons"][0]["episodes"]] == [1]
     assert data["seasons"][0]["episodes"][0]["watched"] is True
     assert data["seasons"][1]["episodes"][0]["progress"] == 0.5
+
+
+def test_playback_seasons_defaults_missing_season_to_first(monkeypatch):
+    class FlatSeasonJellyfin(_EpisodeJellyfin):
+        def series_episodes_sorted(self, _series_id: str) -> list[dict]:
+            return [
+                {
+                    "Id": "ep-1",
+                    "ParentIndexNumber": None,
+                    "IndexNumber": 1,
+                    "Name": "Первая",
+                    "MediaSources": [{"Container": "mp4"}],
+                    "UserData": {},
+                },
+                {
+                    "Id": "ep-2",
+                    "ParentIndexNumber": None,
+                    "IndexNumber": 2,
+                    "Name": "Вторая",
+                    "MediaSources": [{"Container": "mp4"}],
+                    "UserData": {},
+                },
+            ]
+
+    monkeypatch.setattr(playback, "jellyfin", lambda: FlatSeasonJellyfin())
+
+    data = playback.seasons("ep-1")
+
+    assert [season["season"] for season in data["seasons"]] == [1]
+    assert [episode["number"] for episode in data["seasons"][0]["episodes"]] == [1, 2]

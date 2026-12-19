@@ -498,3 +498,53 @@ def test_fetch_logo_caches_image(monkeypatch):
         iptv.net_guard, "safe_get", lambda *a, **k: (_ for _ in ()).throw(AssertionError)
     )
     assert iptv.fetch_logo("http://cdn.example/logo.png") == (b"png", "image/png")
+
+
+def test_prefetch_probes_feeds_cached_probe():
+    from app.services import iptv
+
+    iptv.cache.invalidate_service("iptv")
+    url_a = "https://a.example/stream.m3u8"
+    url_b = "https://b.example/stream.m3u8"
+    iptv.cache.set("iptv", iptv._probe_key(url_a), {"ok": True, "quality": "1080p"}, 60)
+    iptv.cache.set("iptv", iptv._probe_key(url_b), {"ok": False, "fail_count": 2}, 60)
+
+    probes = iptv._prefetch_probes({url_a, url_b})
+    assert probes[url_a]["quality"] == "1080p"
+    assert probes[url_b]["fail_count"] == 2
+
+    iptv._probe_local.values = probes
+    try:
+        assert iptv.cached_probe(url_a)["ok"] is True
+        assert iptv.cached_probe("https://c.example/stream.m3u8") is None
+    finally:
+        del iptv._probe_local.values
+
+
+def test_channels_served_from_fresh_cache(monkeypatch):
+    from types import SimpleNamespace
+
+    from app.services import iptv
+
+    settings = SimpleNamespace(
+        is_mock=False,
+        iptv_playlist_url="",
+        iptv_catalog_url="https://example.com/ru.m3u",
+        iptv_epg_url="",
+        iptv_catalog_enabled=False,
+    )
+    monkeypatch.setattr(iptv, "get_settings", lambda: settings)
+    builds: list[int] = []
+
+    def build() -> list[dict]:
+        builds.append(1)
+        return [{"id": "channel"}]
+
+    monkeypatch.setattr(iptv, "_build_channels", build)
+    iptv.cache.invalidate_service("iptv")
+
+    first = iptv.channels()
+    second = iptv.channels()
+
+    assert first == second == [{"id": "channel"}]
+    assert len(builds) == 1

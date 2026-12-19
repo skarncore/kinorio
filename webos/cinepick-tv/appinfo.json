@@ -1,0 +1,16 @@
+{
+  "id": "com.cinepick.webos",
+  "version": "0.1.3",
+  "vendor": "CinePick",
+  "type": "web",
+  "main": "index.html",
+  "title": "CinePick",
+  "appDescription": "CinePick для LG webOS TV",
+  "icon": "icon.png",
+  "largeIcon": "largeIcon.png",
+  "bgColor": "#0b0f14",
+  "iconColor": "#0b0f14",
+  "resolution": "1920x1080",
+  "disableBackHistoryAPI": true,
+  "requiredACG": []
+}

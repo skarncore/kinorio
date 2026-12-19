@@ -236,11 +236,9 @@ export default function TitlePage({ onDetailLoaded }: TitlePageProps = {}) {
   useEffect(() => {
     if (!detail) return;
     api
-      .requests()
+      .requestByTitle(detail.title_id)
       .then((list) => {
-        const active = list.find(
-          (item) => item.title_id === detail.title_id && item.status !== "available",
-        );
+        const active = list.find((item) => item.status !== "available");
         if (active) track(active);
       })
       .catch(() => undefined);

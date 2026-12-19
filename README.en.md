@@ -6,9 +6,9 @@
 English | [Русский](README.md)
 
 **A home cinema you actually want to watch.**
-Self-hosted web and Android TV interface for Jellyfin, Radarr, Sonarr,
-Prowlarr and qBittorrent: library, search, calendar, IPTV, requests and a
-native player for the TV.
+Self-hosted web interface for Jellyfin, Radarr, Sonarr, Prowlarr and
+qBittorrent with Android TV and LG webOS clients: library, search, calendar,
+IPTV, requests and a native player for the TV.
 
 CinePick does not replace Jellyfin, Radarr, Sonarr or Prowlarr. It brings them
 together into one TV-friendly interface, so a movie can be found, chosen and
@@ -27,6 +27,10 @@ by TMDb.
 
 - **Native Android TV player.** Media3/ExoPlayer, AFR, AC-3/E-AC3, audio and
   subtitle track selection, episodes, resume, retry on decoder or source errors.
+- **LG webOS client (experimental).** A webOS 5.0+ shell opens the CinePick
+  web UI and plays library movies and episodes through the system `<video>`;
+  installed via `.ipk` and an auto-installer that downloads its own
+  dependencies. Not yet tested on a real TV.
 - **Library with filters.** Quality, genres, years, audio tracks, search,
   infinite scroll. See what is on disk and what is not.
 - **Trending and categories.** Movies, series, animation and anime as separate
@@ -72,6 +76,7 @@ flowchart LR
     Q[qBittorrent] --> C
     C --> W[Web / PWA]
     C --> T[Android TV]
+    C --> L[LG webOS]
 ```
 
 ## From scratch
@@ -158,6 +163,7 @@ Torznab proxy for Radarr/Sonarr is configured via `TORZNAB_INDEXERS`; see
 | **Jellyseerr** | optional requests |
 | **qBittorrent** | download progress |
 | **Android TV** | native Media3 player |
+| **LG webOS** | shell app (experimental) |
 
 Third-party licenses and terms are in [THIRD_PARTY.md](THIRD_PARTY.md).
 CinePick is not affiliated with them and is not an official client.
@@ -199,8 +205,9 @@ The public repository is a snapshot. Issue/PR rules and security:
 
 | App | Source | Current |
 |---|---|---|
-| Server/Web | `VERSION` | `1.36.0` |
+| Server/Web | `VERSION` | `1.37.0` |
 | Android TV | `android/cinepick-tv/version` | `1.0.111` |
+| webOS TV | `webos/cinepick-tv/appinfo.json` | `0.1.3` |
 
 ## Third-party services
 

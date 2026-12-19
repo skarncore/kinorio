@@ -62,8 +62,8 @@ focus-visible для пульта, флюидная вёрстка вплоть 
 
 ## Технически
 
-- **Backend:** Python 3.11, FastAPI, SQLAlchemy + SQLite,
-  APScheduler-воркер, TTL-кэш в SQLite, circuit breaker,
+- **Backend:** Python 3.11, FastAPI, SQLAlchemy + PostgreSQL 17,
+  APScheduler-воркер, TTL-кэш в PostgreSQL, circuit breaker,
   Prometheus-метрики.
 - **Frontend:** React + TypeScript + Vite, дизайн-токены, TV-адаптация.
 - **Режимы:** реальные сервисы или полностью рабочий **mock-режим** без

@@ -271,6 +271,12 @@ class Settings(BaseSettings):
     # Потолок CPU для ffmpeg (NAS не умеет cpus limit в compose): потоки
     # декодера/фильтров/x264 ограничены двумя.
     preview_threads: int = 2
+    # Фоновый приоритет: Jellyfin (просмотр/карточки) обслуживается первым.
+    # nice и idle-класс I/O наследуются дочерними ffmpeg; CPU affinity —
+    # список ядер через запятую или диапазон "6,7"/"6-7"; пусто — все ядра.
+    preview_nice: int = 19
+    preview_io_idle: bool = True
+    preview_cpu_affinity: str = ""
     prowlarr_cache_ttl: int = 900
     prowlarr_negative_ttl: int = 600
     prowlarr_concurrency: int = 1

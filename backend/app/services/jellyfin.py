@@ -1,8 +1,11 @@
 from __future__ import annotations
 
 import logging
+import os
+import re
 import threading
 from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime, timezone
 from typing import Any
 
 from ..cache import cache, make_key
@@ -37,6 +40,54 @@ CONTAINER_MIME = {
 def mime_for_container(container: Any) -> str | None:
     text = str(container or "").split(",")[0].strip().lower()
     return CONTAINER_MIME.get(text)
+
+
+def season_number(value: Any) -> int:
+    """Номер сезона Jellyfin; без сезонной папки Jellyfin отдаёт None — сезон 1."""
+    if value is None:
+        return 1
+    try:
+        return int(value)
+    except (TypeError, ValueError):
+        return 1
+
+
+def _mtime_iso(timestamp: float) -> str:
+    return datetime.fromtimestamp(timestamp, tz=timezone.utc).strftime(
+        "%Y-%m-%dT%H:%M:%S.%fZ"
+    )
+
+
+def media_added_at(path: Any) -> str | None:
+    """Дата добавления файла/сериала по mtime видео.
+
+    После пересканирования Jellyfin теряет DateCreated у сериалов; файлы на
+    диске сохраняют mtime. Для сериала берём самую раннюю серию. Если /media
+    не смонтирован или пути нет — None, вызывающий код оставит DateCreated.
+    """
+    raw = str(path or "")
+    if not raw:
+        return None
+    try:
+        if os.path.isfile(raw):
+            return _mtime_iso(os.stat(raw).st_mtime)
+        if not os.path.isdir(raw):
+            return None
+        earliest: float | None = None
+        for root, _dirs, files in os.walk(raw):
+            for name in files:
+                suffix = os.path.splitext(name)[1].lower().lstrip(".")
+                if suffix not in CONTAINER_MIME:
+                    continue
+                try:
+                    mtime = os.stat(os.path.join(root, name)).st_mtime
+                except OSError:
+                    continue
+                if earliest is None or mtime < earliest:
+                    earliest = mtime
+        return _mtime_iso(earliest) if earliest is not None else None
+    except OSError:
+        return None
 
 
 
@@ -200,7 +251,7 @@ class JellyfinClient:
             "quality": library_quality_label(resolution, hdr),
             "genres": [str(item) for item in (item.get("Genres") or [])][:3],
             "played": bool(user_data.get("Played")),
-            "added_at": item.get("DateCreated"),
+            "added_at": media_added_at(item.get("Path")) or item.get("DateCreated"),
         }
 
     # -- public ------------------------------------------------------------
@@ -307,16 +358,112 @@ class JellyfinClient:
                 mapping[path] = tmdb_id
         return mapping
 
+    # «Shrek (2001)» → название и год; Jellyfin иногда отдаёт элементы без
+    # ProviderIds, если его провайдер TMDb не успел/не смог обновить метаданные.
+    _TITLE_YEAR_RE = re.compile(r"^(.*?)\s*\((\d{4})\)\s*$")
+    _NAME_CLEAN_RE = re.compile(r"[^0-9a-zа-я]+")
+
+    @classmethod
+    def _norm_title_name(cls, value: Any) -> str:
+        text = str(value or "").casefold().replace("ё", "е")
+        return cls._NAME_CLEAN_RE.sub(" ", text).strip()
+
+    @classmethod
+    def _title_tmdb_index(
+        cls,
+    ) -> tuple[dict[tuple[str, int, str], int], dict[tuple[str, str], set[int]]]:
+        """Индекс локальной БД titles: нормализованное имя (+год) → TMDb id.
+
+        Нужен только как fallback для элементов Jellyfin без ProviderIds:
+        не тратит внешние API и не зависит от доступности TMDb у Jellyfin.
+        """
+        from sqlalchemy import select
+
+        from ..db import SessionLocal
+        from ..models import Title
+
+        by_year: dict[tuple[str, int, str], int] = {}
+        by_name: dict[tuple[str, str], set[int]] = {}
+        try:
+            with SessionLocal() as db:
+                rows = db.execute(
+                    select(
+                        Title.tmdb_id,
+                        Title.media_type,
+                        Title.title,
+                        Title.original_title,
+                        Title.year,
+                    )
+                ).all()
+        except Exception:
+            log.warning("library tmdb fallback index failed", exc_info=True)
+            return by_year, by_name
+        for tmdb_id, media_type, title, original_title, year in rows:
+            media = "tv" if media_type == "tv" else "movie"
+            names = {
+                cls._norm_title_name(title),
+                cls._norm_title_name(original_title),
+            }
+            names.discard("")
+            for name in names:
+                by_name.setdefault((name, media), set()).add(int(tmdb_id))
+                if year:
+                    key = (name, int(year), media)
+                    existing = by_year.get(key)
+                    if existing is None:
+                        by_year[key] = int(tmdb_id)
+                    elif existing != int(tmdb_id):
+                        # два разных тайтла с тем же названием и годом — не угадываем
+                        by_year[key] = 0
+        return by_year, by_name
+
+    @classmethod
+    def _title_tmdb_lookup(
+        cls,
+        item: dict[str, Any],
+        by_year: dict[tuple[str, int, str], int],
+        by_name: dict[tuple[str, str], set[int]],
+    ) -> int | None:
+        raw_name = str(item.get("Name") or "")
+        year_value: Any = item.get("ProductionYear")
+        match = cls._TITLE_YEAR_RE.match(raw_name)
+        if match:
+            raw_name = match.group(1)
+            year_value = match.group(2)
+        try:
+            year = int(year_value) if year_value else 0
+        except (TypeError, ValueError):
+            year = 0
+        media = "tv" if str(item.get("Type") or "") == "Series" else "movie"
+        name = cls._norm_title_name(raw_name)
+        if not name:
+            return None
+        if year:
+            exact = by_year.get((name, year, media))
+            if exact:
+                return exact
+        candidates = by_name.get((name, media)) or set()
+        if len(candidates) == 1:
+            return next(iter(candidates))
+        return None
+
     def _build_library(self) -> dict[int, dict[str, Any]]:
         """Собирает медиатеку: фильмы сразу, качество сериалов параллельно."""
         result: dict[int, dict[str, Any]] = {}
         series: list[dict[str, Any]] = []
         by_path = self._sonarr_tmdb_by_path()
+        title_by_year: dict[tuple[str, int, str], int] | None = None
+        title_by_name: dict[tuple[str, str], set[int]] = {}
         for raw in self._all_items({}):
             fallback = None
             if by_path:
                 path = str(raw.get("Path") or "").rstrip("/").casefold()
                 fallback = by_path.get(path)
+            provider_ids = raw.get("ProviderIds") or {}
+            if not fallback and not provider_ids.get("Tmdb"):
+                if title_by_year is None:
+                    title_by_year, title_by_name = self._title_tmdb_index()
+                fallback = self._title_tmdb_lookup(raw, title_by_year, title_by_name)
             normalized = self._normalize(raw, fallback)
             if not normalized:
                 continue
@@ -451,7 +598,7 @@ class JellyfinClient:
             rows = data.get("Items") or [] if isinstance(data, dict) else []
             result: dict[str, Any] = {}
             for row in rows:
-                season = int(row.get("ParentIndexNumber") or 0)
+                season = season_number(row.get("ParentIndexNumber"))
                 number = int(row.get("IndexNumber") or 0)
                 if number <= 0:
                     continue

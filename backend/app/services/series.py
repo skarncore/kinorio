@@ -43,8 +43,15 @@ def profile_id(quality: str) -> int:
     return int(settings.sonarr_quality_profile_id)
 
 
-def _view(row: SeriesFollow) -> dict[str, Any]:
-    actual = library_quality(row.tmdb_id)
+def _view(
+    row: SeriesFollow,
+    *,
+    library: dict[int, dict[str, Any]] | None = None,
+) -> dict[str, Any]:
+    if library is None:
+        actual = library_quality(row.tmdb_id)
+    else:
+        actual = _quality_from_library(library, row.tmdb_id)
     return {
         "tmdb_id": row.tmdb_id,
         "title": row.title,
@@ -58,14 +65,20 @@ def _view(row: SeriesFollow) -> dict[str, Any]:
     }
 
 
+def _quality_from_library(
+    library: dict[int, dict[str, Any]], tmdb_id: int
+) -> str | None:
+    item = library.get(int(tmdb_id)) or {}
+    return str(item.get("quality") or "") or None
+
+
 def library_quality(tmdb_id: int) -> str | None:
     """Фактическое качество сериала в медиатеке (Jellyfin, по высоте кадра)."""
     try:
-        item = jellyfin().library().get(int(tmdb_id)) or {}
+        return _quality_from_library(jellyfin().library(), tmdb_id)
     except Exception:
         log.warning("jellyfin library lookup failed for series %s", tmdb_id, exc_info=True)
         return None
-    return str(item.get("quality") or "") or None
 
 
 def _row(db: Session, user_id: str, tmdb_id: int) -> SeriesFollow | None:
@@ -785,11 +798,18 @@ def list_follows(db: Session, user_id: str) -> list[dict[str, Any]]:
         .where(SeriesFollow.user_id == user_id)
         .order_by(SeriesFollow.updated_at.desc())
     ).all()
+    # медиатеку читаем один раз на список: раньше каждая строка делала
+    # отдельный поход за кэшем Jellyfin
+    try:
+        library: dict[int, dict[str, Any]] | None = jellyfin().library()
+    except Exception:
+        log.warning("jellyfin library lookup failed for follows", exc_info=True)
+        library = {}
     # До 1.32.15 отмена оставляла строку с sonarr_id=None и follow=False.
     # Такие строки не показываем: для карточки это «не отслеживается»,
     # повторный запрос переиспользует строку и заново заполнит sonarr_id.
     return [
-        _view(row)
+        _view(row, library=library)
         for row in rows
         if row.sonarr_id is not None or row.follow
     ]

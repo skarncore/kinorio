@@ -134,6 +134,11 @@ def _card(
     )
 
 
+def _search_text(value: str | None) -> str:
+    """Нормализация для поиска по медиатеке: регистр и «ё» → «е»."""
+    return (value or "").casefold().replace("ё", "е")
+
+
 def info_year(info: dict) -> int | None:
     value = info.get("year")
     try:
@@ -211,7 +216,7 @@ def library_items(
     """
     library = jellyfin().library()
     artwork.ensure_async(library)
-    query = q.strip().casefold()
+    query = _search_text(q.strip())
     rows: list[tuple[int, dict, str, str]] = []
     for tmdb_id, info in library.items():
         rows.append(
@@ -244,8 +249,8 @@ def library_items(
         rows = [
             row
             for row in rows
-            if query in (row[1].get("name") or "").casefold()
-            or query in (row[1].get("original_title") or "").casefold()
+            if query in _search_text(row[1].get("name"))
+            or query in _search_text(row[1].get("original_title"))
         ]
     watched_map = _watched_map(db)
 
@@ -297,13 +302,24 @@ def library_recent(
 ) -> list[Card]:
     """Last added films and series, newest first."""
     library = jellyfin().library()
+    # сортируем до сборки карточек: иначе на каждый запрос строились карточки
+    # всех ~300 тайтлов медиатеки, а отдавались только последние limit
+    ordered = sorted(
+        library.items(),
+        key=lambda pair: _added_at(pair[1]),
+        reverse=True,
+    )[:limit]
+    titles: dict[tuple[int, str], Title] = {}
+    if ordered:
+        ids = {int(tmdb_id) for tmdb_id, _info in ordered}
+        loaded = db.scalars(select(Title).where(Title.tmdb_id.in_(ids))).all()
+        titles = {(title.tmdb_id, title.media_type): title for title in loaded}
     items = [
-        _card(tmdb_id, info, db)
-        for tmdb_id, info in library.items()
+        _card(tmdb_id, info, db, titles=titles)
+        for tmdb_id, info in ordered
     ]
-    items.sort(key=lambda card: _added_at(library[card.tmdb_id]), reverse=True)
     response.headers.update(CACHE_HEADERS)
-    return items[:limit]
+    return items
 
 
 def _added_at(info: dict) -> str:

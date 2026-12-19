@@ -1,5 +1,8 @@
 from __future__ import annotations
 
+import os
+from datetime import datetime, timezone
+
 from app.cache import make_key
 from app.config import Settings
 from app.services.jellyfin import JellyfinClient
@@ -35,11 +38,105 @@ def test_normalize_real_jellyfin_item():
     assert normalized["played"] is True
 
 
+def test_series_episodes_treats_missing_season_as_first():
+    from app.services.jellyfin import season_number
+
+    assert season_number(None) == 1
+    assert season_number(0) == 0
+    assert season_number(2) == 2
+
+
+def _mtime_iso(timestamp: int) -> str:
+    return datetime.fromtimestamp(timestamp, tz=timezone.utc).strftime(
+        "%Y-%m-%dT%H:%M:%S.%fZ"
+    )
+
+
+def test_media_added_at_uses_file_mtime_and_earliest_episode(tmp_path):
+    from app.services.jellyfin import media_added_at
+
+    movie = tmp_path / "film.mkv"
+    movie.write_bytes(b"")
+    os.utime(movie, (1000, 1000))
+    assert media_added_at(movie) == _mtime_iso(1000)
+
+    show = tmp_path / "Show"
+    season = show / "Season 1"
+    season.mkdir(parents=True)
+    nfo = show / "tvshow.nfo"
+    nfo.write_text("", encoding="utf-8")
+    os.utime(nfo, (500, 500))
+    first = season / "S01E01.mkv"
+    second = season / "S01E02.MP4"
+    first.write_bytes(b"")
+    second.write_bytes(b"")
+    os.utime(first, (2000, 2000))
+    os.utime(second, (3000, 3000))
+
+    assert media_added_at(show) == _mtime_iso(2000)
+    assert media_added_at(tmp_path / "missing") is None
+
+
+def test_normalize_prefers_file_mtime_and_falls_back_to_date_created(tmp_path):
+    client = JellyfinClient.__new__(JellyfinClient)
+    movie = tmp_path / "film.mkv"
+    movie.write_bytes(b"")
+    os.utime(movie, (1700000000, 1700000000))
+
+    raw = _raw()
+    raw["Path"] = str(movie)
+    raw["DateCreated"] = "2026-12-18T14:47:21Z"
+    assert client._normalize(raw)["added_at"] == _mtime_iso(1700000000)
+
+    raw_missing = _raw()
+    raw_missing["Path"] = str(tmp_path / "missing.mkv")
+    raw_missing["DateCreated"] = "2026-12-18T14:47:21Z"
+    assert client._normalize(raw_missing)["added_at"] == "2026-12-18T14:47:21Z"
+
+
 def test_normalize_skips_items_without_tmdb_id():
     client = JellyfinClient.__new__(JellyfinClient)
     raw = _raw()
     raw["ProviderIds"] = {}
     assert client._normalize(raw) is None
+
+
+def test_title_tmdb_fallback_matches_name_year_and_series(db):
+    from app.models import Title
+
+    db.add(Title(tmdb_id=808, media_type="movie", title="Шрек", original_title="Shrek", year=2001))
+    db.add(Title(tmdb_id=1399, media_type="tv", title="Игра Престолов", original_title="Game of Thrones", year=2011))
+    db.add(Title(tmdb_id=900, media_type="movie", title="Дюна", original_title="Dune", year=2021))
+    db.add(Title(tmdb_id=901, media_type="movie", title="Дюна", original_title="Dune", year=2021))
+    db.commit()
+
+    by_year, by_name = JellyfinClient._title_tmdb_index()
+
+    assert JellyfinClient._title_tmdb_lookup({"Name": "Shrek (2001)", "Type": "Movie"}, by_year, by_name) == 808
+    assert JellyfinClient._title_tmdb_lookup({"Name": "Game of Thrones", "Type": "Series"}, by_year, by_name) == 1399
+    # неоднозначное имя+год не угадываем
+    assert JellyfinClient._title_tmdb_lookup({"Name": "Dune (2021)", "Type": "Movie"}, by_year, by_name) is None
+    assert JellyfinClient._title_tmdb_lookup({"Name": "Unknown Movie (2020)", "Type": "Movie"}, by_year, by_name) is None
+
+
+def test_build_library_uses_local_tmdb_fallback(db, monkeypatch):
+    from app.models import Title
+
+    db.add(Title(tmdb_id=808, media_type="movie", title="Шрек", original_title="Shrek", year=2001))
+    db.commit()
+
+    client = JellyfinClient.__new__(JellyfinClient)
+    raw = _raw()
+    raw["ProviderIds"] = {}
+    raw["Name"] = "Shrek (2001)"
+    monkeypatch.setattr(client, "_all_items", lambda _params: [raw])
+    monkeypatch.setattr(client, "_sonarr_tmdb_by_path", lambda: {})
+
+    built = client._build_library()
+
+    assert list(built) == [808]
+    assert built[808]["title"] == "Shrek (2001)"
+    assert built[808]["media_type"] == "movie"
 
 
 def test_hdr_detection_ignores_sdr():

@@ -18,7 +18,7 @@
 
 ## Фазы
 
-1. **Каркас**: конфиг, SQLite, модели, миграции через `create_all`,
+1. **Каркас**: конфиг, БД (PostgreSQL; SQLite — тесты), модели, миграции через `create_all`,
    Docker, health, метрики, feature flags.
 2. **Данные**: клиенты TMDb/Jellyfin, TTL-кэш, single-flight, поиск,
    генерация кандидатов.
@@ -37,7 +37,7 @@
   docker-compose (SQLite — тесты; `JSON`-поля, строковые UUID).
 - Frontend: React + TypeScript + Vite, адаптив под ТВ/пульт.
 - Worker: APScheduler, опциональный профиль compose (обновление статусов).
-- Кэш и single-flight — SQLite `api_cache` + in-process lock registry.
+- Кэш и single-flight — PostgreSQL `api_cache` (в тестах SQLite) + in-process lock registry.
 - Circuit breaker — на уровне сервиса, per upstream.
 - Mock-режим включается автоматически, если не заданы ключи
   (`MOCK_MODE=auto`), и покрывает все сценарии без сети.

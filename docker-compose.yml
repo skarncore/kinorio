@@ -96,6 +96,10 @@ services:
 
   web:
     build: ./frontend
+    environment:
+      # /jellyfin/ проксируется на адрес Jellyfin из .env (по умолчанию —
+      # контейнер jellyfin в общей compose-сети).
+      JELLYFIN_UPSTREAM: ${JELLYFIN_URL:-http://jellyfin:8096}
     ports:
       - "${WEB_PORT:-8080}:80"
     depends_on:

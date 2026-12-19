@@ -480,6 +480,8 @@ def probe_media(path: str, ffprobe_bin: str = "ffprobe") -> ProbeInfo | None:
             ],
             capture_output=True,
             text=True,
+            encoding="utf-8",
+            errors="replace",
             timeout=90,
             check=False,
         )
@@ -517,50 +519,72 @@ def probe_media(path: str, ffprobe_bin: str = "ffprobe") -> ProbeInfo | None:
     return ProbeInfo(duration=duration, has_audio=has_audio, chapters=chapters)
 
 
-def _silence_intervals(
-    path: str, start: float, duration: float, ffmpeg_bin: str
-) -> tuple[bool, list[tuple[float, float]]]:
-    """Тишина в зоне через silencedetect; (audio_known, интервалы)."""
-    try:
-        result = subprocess.run(
-            [
-                ffmpeg_bin,
-                "-hide_banner",
-                "-nostats",
-                "-ss",
-                f"{start:.3f}",
-                "-t",
-                f"{duration:.3f}",
-                "-threads",
-                "2",
-                "-i",
-                path,
-                "-vn",
-                "-af",
-                "silencedetect=noise=-40dB:d=0.5",
-                "-f",
-                "null",
-                "-",
-            ],
-            capture_output=True,
-            text=True,
-            timeout=180,
-            check=False,
-        )
-    except (OSError, subprocess.TimeoutExpired):
-        return False, []
-    if result.returncode != 0:
-        return False, []
-    text = result.stderr or ""
-    starts = [float(value) for value in _SILENCE_START.findall(text)]
-    ends = [float(value) for value in _SILENCE_END.findall(text)]
+def _parse_silence(
+    text: str | bytes | None, duration: float
+) -> list[tuple[float, float]]:
+    if isinstance(text, bytes):
+        text = text.decode("utf-8", errors="replace")
+    payload = text or ""
+    starts = [float(value) for value in _SILENCE_START.findall(payload)]
+    ends = [float(value) for value in _SILENCE_END.findall(payload)]
     intervals: list[tuple[float, float]] = []
     for index, begin in enumerate(starts):
         finish = ends[index] if index < len(ends) else duration
         finish = min(finish, duration)
         if finish > begin:
             intervals.append((begin, finish))
-    return True, intervals
+    return intervals
+
+
+def _build_analyze_command(
+    path: str,
+    start: float,
+    duration: float,
+    ffmpeg_bin: str,
+    *,
+    with_audio: bool,
+) -> list[str]:
+    """Один проход: 160p/2fps видео в stdout и silencedetect в stderr."""
+    video_filter = (
+        f"fps={ANALYZE_FPS:g},"
+        f"scale={FRAME_WIDTH}:{FRAME_HEIGHT}:flags=bilinear,format=gray"
+    )
+    cmd: list[str] = [
+        ffmpeg_bin,
+        "-hide_banner",
+        "-nostats",
+        "-loglevel",
+        "info",
+        "-ss",
+        f"{start:.3f}",
+        "-t",
+        f"{duration:.3f}",
+        "-threads",
+        "2",
+        "-i",
+        path,
+    ]
+    if with_audio:
+        cmd.extend(
+            [
+                "-filter_complex",
+                f"[0:v]{video_filter}[v];"
+                "[0:a]silencedetect=noise=-40dB:d=0.5[a]",
+                "-map",
+                "[v]",
+                "-f",
+                "rawvideo",
+                "-",
+                "-map",
+                "[a]",
+                "-f",
+                "null",
+                "/dev/null",
+            ]
+        )
+    else:
+        cmd.extend(["-an", "-sn", "-vf", video_filter, "-f", "rawvideo", "-"])
+    return cmd
 
 
 def analyze_zone(
@@ -571,40 +595,32 @@ def analyze_zone(
     *,
     ffmpeg_bin: str = "ffmpeg",
 ) -> ZoneMetrics:
-    """Покадровый анализ полосы в 160p/2fps + карта тишины."""
+    """Покадровый анализ полосы в 160p/2fps + карта тишины за один проход."""
     if duration <= 0:
         return ZoneMetrics(ANALYZE_FPS, [], [], [], has_audio=has_audio, audio_known=has_audio)
     frame_size = FRAME_WIDTH * FRAME_HEIGHT
-    try:
-        result = subprocess.run(
-            [
-                ffmpeg_bin,
-                "-v",
-                "error",
-                "-ss",
-                f"{start:.3f}",
-                "-t",
-                f"{duration:.3f}",
-                "-threads",
-                "2",
-                "-i",
-                path,
-                "-an",
-                "-sn",
-                "-vf",
-                f"fps={ANALYZE_FPS:g},scale={FRAME_WIDTH}:{FRAME_HEIGHT}:flags=bilinear,format=gray",
-                "-f",
-                "rawvideo",
-                "-",
-            ],
-            capture_output=True,
-            timeout=300,
-            check=False,
+    attempts = [True, False] if has_audio else [False]
+    result = None
+    audio_known = False
+    for with_audio in attempts:
+        try:
+            result = subprocess.run(
+                _build_analyze_command(
+                    path, start, duration, ffmpeg_bin, with_audio=with_audio
+                ),
+                capture_output=True,
+                timeout=300,
+                check=False,
+            )
+        except (OSError, subprocess.TimeoutExpired) as exc:
+            raise PreviewProcessError(f"ffmpeg analyze failed: {exc}") from exc
+        if result.returncode == 0:
+            audio_known = with_audio
+            break
+    if result is None or result.returncode != 0:
+        raise PreviewProcessError(
+            f"ffmpeg analyze exited {result.returncode if result else 'no result'}"
         )
-    except (OSError, subprocess.TimeoutExpired) as exc:
-        raise PreviewProcessError(f"ffmpeg analyze failed: {exc}") from exc
-    if result.returncode != 0:
-        raise PreviewProcessError(f"ffmpeg analyze exited {result.returncode}")
     raw = result.stdout or b""
     brightness: list[float] = []
     motion: list[float] = []
@@ -623,10 +639,7 @@ def analyze_zone(
             motion.append(diff)
             cuts.append(diff > CUT_THRESHOLD)
         previous = frame
-    audio_known = False
-    silence: list[tuple[float, float]] = []
-    if has_audio and brightness:
-        audio_known, silence = _silence_intervals(path, start, duration, ffmpeg_bin)
+    silence = _parse_silence(result.stderr or "", duration) if audio_known else []
     return ZoneMetrics(
         fps=ANALYZE_FPS,
         brightness=brightness,

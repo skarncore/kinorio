@@ -79,6 +79,39 @@ class TTLCache:
             log.exception("cache read failed for %s", key)
             return _MISS
 
+    def get_many(self, keys: list[str]) -> dict[str, Any]:
+        """Читает много ключей одним запросом к api_cache.
+
+        Нужно для горячих путей, которые иначе делают сотни отдельных
+        SELECT-ов (например, статусы проб потоков IPTV на странице каналов).
+        """
+        unique = list(dict.fromkeys(key for key in keys if key))
+        if not unique:
+            return {}
+        now = utcnow()
+        result: dict[str, Any] = {}
+        chunk_size = 500
+        for start in range(0, len(unique), chunk_size):
+            chunk = unique[start : start + chunk_size]
+            try:
+                with session_scope() as db:
+                    rows = db.execute(
+                        select(
+                            ApiCache.key,
+                            ApiCache.service,
+                            ApiCache.value_json,
+                            ApiCache.expires_at,
+                        ).where(ApiCache.key.in_(chunk))
+                    ).all()
+                    for key, service, value_json, expires_at in rows:
+                        if expires_at <= now:
+                            continue
+                        result[key] = json.loads(value_json)
+                        metrics.inc("cache_hits_total", service=service)
+            except Exception:  # pragma: no cover - cache must never break requests
+                log.exception("cache bulk read failed for %s keys", len(chunk))
+        return result
+
     def contains(self, key: str) -> bool:
         return self.get(key) is not _MISS
 

@@ -308,24 +308,38 @@ class RadarrClient:
             "status", make_key("radarr", "profile", int(profile_id)), 600, load
         )
 
-    def quality_profile_name(self, profile_id: int | None = None) -> str:
-        profile_id = profile_id or self.settings.radarr_quality_profile_id
+    def quality_profile_names(self) -> dict[int, str]:
+        """Все профили качества одним запросом и общим кэшем на 5 минут."""
         if self.mock or not self.enabled:
-            return f"профиль {profile_id}"
+            return {}
 
-        def load() -> str:
+        def load() -> dict[str, str]:
             data = get_http().get_json(
                 "radarr",
                 f"{self.settings.radarr_url.rstrip('/')}/api/v3/qualityprofile",
                 headers=self._headers,
             )
-            for profile in data if isinstance(data, list) else []:
-                if int(profile.get("id") or 0) == int(profile_id):
-                    return str(profile.get("name") or f"профиль {profile_id}")
-            return f"профиль {profile_id}"
+            return {
+                str(profile.get("id")): str(profile.get("name") or "")
+                for profile in (data if isinstance(data, list) else [])
+                if isinstance(profile, dict) and profile.get("id") is not None
+            }
 
-        return cached_call(
-            "radarr", make_key("radarr", "quality-profile", profile_id), 300, load
+        cached = cached_call(
+            "radarr", make_key("radarr", "quality-profiles"), 300, load
+        )
+        return {
+            int(profile_id): name
+            for profile_id, name in (cached or {}).items()
+            if name
+        }
+
+    def quality_profile_name(self, profile_id: int | None = None) -> str:
+        profile_id = profile_id or self.settings.radarr_quality_profile_id
+        if self.mock or not self.enabled:
+            return f"профиль {profile_id}"
+        return self.quality_profile_names().get(int(profile_id)) or (
+            f"профиль {profile_id}"
         )
 
     def indexer_names(self) -> list[str]:

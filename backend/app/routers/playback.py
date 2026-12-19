@@ -9,7 +9,7 @@ from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import StreamingResponse
 
 from ..schemas import PlaybackPlan, PlaybackProgress
-from ..services.jellyfin import jellyfin, mime_for_container
+from ..services.jellyfin import jellyfin, mime_for_container, season_number
 
 log = logging.getLogger(__name__)
 router = APIRouter(prefix="/api/play", tags=["playback"])
@@ -153,9 +153,9 @@ def seasons(item_id: str) -> dict[str, Any]:
     for row in client.series_episodes_sorted(series_id):
         if not row.get("MediaSources"):
             continue
-        season = row.get("ParentIndexNumber")
+        season = season_number(row.get("ParentIndexNumber"))
         number = row.get("IndexNumber")
-        if not isinstance(season, int) or not isinstance(number, int):
+        if not isinstance(number, int):
             continue
         user_data = row.get("UserData") or {}
         grouped.setdefault(season, []).append(
