@@ -43,8 +43,14 @@ import androidx.media3.common.Tracks;
 import androidx.media3.common.VideoSize;
 import androidx.media3.common.text.Cue;
 import androidx.media3.common.text.CueGroup;
+import androidx.media3.datasource.DataSource;
 import androidx.media3.datasource.DefaultHttpDataSource;
+import androidx.media3.datasource.cache.CacheDataSource;
+import androidx.media3.datasource.cache.LeastRecentlyUsedCacheEvictor;
+import androidx.media3.datasource.cache.SimpleCache;
+import androidx.media3.database.StandaloneDatabaseProvider;
 import androidx.media3.exoplayer.DecoderReuseEvaluation;
+import androidx.media3.exoplayer.DefaultLoadControl;
 import androidx.media3.exoplayer.ExoPlayer;
 import androidx.media3.exoplayer.analytics.AnalyticsListener;
 import androidx.media3.exoplayer.audio.AudioCapabilities;
@@ -182,6 +188,16 @@ public class PlayerActivity extends Activity {
     private String videoCodecString = "";
     private boolean videoProblemShown;
     private static final long VIDEO_FRAME_TIMEOUT_MS = 6000L;
+    // Большой буфер под рваную сеть (X96Max Wi-Fi): копим до 120 с или
+    // 64 МБ сэмплов, стартуем после 10 с, чтобы переживать провалы.
+    private static final int STREAM_BUFFER_TARGET_MS = 120_000;
+    private static final int STREAM_BUFFER_START_MS = 10_000;
+    // Потолок RAM под очередь сэмплов: на боксе 120 с высокого битрейта
+    // не должны съесть память (64 МБ ≈ 70 с при 7,4 Мбит/с).
+    private static final int STREAM_BUFFER_MAX_BYTES = 64 * 1024 * 1024;
+    // Дисковый кэш прочитанного: докачка/возврат после рестарта плеера.
+    private static final long STREAM_CACHE_MAX_BYTES = 512L * 1024 * 1024;
+    private static SimpleCache streamCache;
     private final Runnable videoFrameCheck = new Runnable() {
         @Override
         public void run() {
@@ -426,9 +442,16 @@ public class PlayerActivity extends Activity {
         trackSelector.setParameters(
                 trackSelector.buildUponParameters().setTunnelingEnabled(false));
 
+        DefaultLoadControl loadControl = new DefaultLoadControl.Builder()
+                .setBufferDurationsMs(STREAM_BUFFER_TARGET_MS, STREAM_BUFFER_TARGET_MS,
+                        STREAM_BUFFER_START_MS, STREAM_BUFFER_START_MS)
+                .setTargetBufferBytes(STREAM_BUFFER_MAX_BYTES)
+                .setPrioritizeTimeOverSizeThresholds(false)
+                .build();
         player = new ExoPlayer.Builder(this)
                 .setRenderersFactory(new IecRenderersFactory(this))
                 .setTrackSelector(trackSelector)
+                .setLoadControl(loadControl)
                 .setMediaSourceFactory(new DefaultMediaSourceFactory(httpDataSource()))
                 .build();
         player.setVideoSurfaceView(surface);
@@ -661,16 +684,32 @@ public class PlayerActivity extends Activity {
     }
 
     /** Источник данных с Basic auth нашего сервера: прокси IPTV им закрыт. */
-    private DefaultHttpDataSource.Factory httpDataSource() {
-        DefaultHttpDataSource.Factory factory = new DefaultHttpDataSource.Factory()
-                .setConnectTimeoutMs(8000)
-                .setReadTimeoutMs(15000)
+    private DataSource.Factory httpDataSource() {
+        DefaultHttpDataSource.Factory upstream = new DefaultHttpDataSource.Factory()
+                // с большим буфером дольше терпим паузу в сети, прежде чем
+                // ExoPlayer начнёт переподключение
+                .setConnectTimeoutMs(15_000)
+                .setReadTimeoutMs(60_000)
                 .setAllowCrossProtocolRedirects(true);
         Map<String, String> headers = authHeaders();
         if (!headers.isEmpty()) {
-            factory.setDefaultRequestProperties(headers);
+            upstream.setDefaultRequestProperties(headers);
         }
-        return factory;
+        return new CacheDataSource.Factory()
+                .setCache(getStreamCache(getApplicationContext()))
+                .setUpstreamDataSourceFactory(upstream)
+                .setFlags(CacheDataSource.FLAG_IGNORE_CACHE_ON_ERROR);
+    }
+
+    /** Один SimpleCache на процесс: папка кэша должна быть залочена один раз. */
+    private static synchronized SimpleCache getStreamCache(android.content.Context app) {
+        if (streamCache == null) {
+            streamCache = new SimpleCache(
+                    new java.io.File(app.getFilesDir(), "stream_cache"),
+                    new LeastRecentlyUsedCacheEvictor(STREAM_CACHE_MAX_BYTES),
+                    new StandaloneDatabaseProvider(app));
+        }
+        return streamCache;
     }
 
     /** Стратегия AFR из настроек плеера: бесшовно / всегда / выкл. */

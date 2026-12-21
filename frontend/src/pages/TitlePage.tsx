@@ -152,6 +152,7 @@ export default function TitlePage({ onDetailLoaded }: TitlePageProps = {}) {
       ? "tv"
       : "movie";
   const [downloadBusy, setDownloadBusy] = useState(false);
+  const [requestBusy, setRequestBusy] = useState(false);
   const [checkingRelease, setCheckingRelease] = useState(false);
   const [releaseBusy, setReleaseBusy] = useState<string | null>(null);
   const [seasonEpisodes, setSeasonEpisodes] = useState<Record<number, EpisodeOut[]>>({});
@@ -477,14 +478,15 @@ export default function TitlePage({ onDetailLoaded }: TitlePageProps = {}) {
   };
 
   const requestTitle = async () => {
-    if (!displayed) return;
-    // сериал запрашивается с выбранными сезонами — логика в блоке загрузки
-    if (displayed.media_type === "tv" && seriesSubmitRef.current) {
-      const ok = await seriesSubmitRef.current();
-      if (ok) setToast(`Сериал «${displayed.title}» добавлен в Sonarr`);
-      return;
-    }
+    if (!displayed || requestBusy) return;
+    setRequestBusy(true);
     try {
+      // сериал запрашивается с выбранными сезонами — логика в блоке загрузки
+      if (displayed.media_type === "tv" && seriesSubmitRef.current) {
+        const ok = await seriesSubmitRef.current();
+        if (ok) setToast(`Сериал «${displayed.title}» добавлен в Sonarr`);
+        return;
+      }
       const created = await api.createRequest(
         displayed.title_id,
         undefined,
@@ -499,6 +501,8 @@ export default function TitlePage({ onDetailLoaded }: TitlePageProps = {}) {
       setToast(`Заявка на «${displayed.title}» создана`);
     } catch (err) {
       setToast(err instanceof Error ? err.message : "Не удалось создать заявку");
+    } finally {
+      setRequestBusy(false);
     }
   };
 
@@ -907,8 +911,17 @@ export default function TitlePage({ onDetailLoaded }: TitlePageProps = {}) {
             )}
             {(displayed.action === "request" || upgradeSelected) &&
               !(displayed.media_type === "tv" && seriesFollow) && (
-                <button className="btn btn-primary btn-large" onClick={requestTitle}>
-                  {upgradeSelected ? "Запросить лучшее" : "Запросить"}
+                <button
+                  className="btn btn-primary btn-large"
+                  onClick={requestTitle}
+                  disabled={requestBusy}
+                  aria-busy={requestBusy || undefined}
+                >
+                  {requestBusy
+                    ? "Запрашиваю…"
+                    : upgradeSelected
+                      ? "Запросить лучшее"
+                      : "Запросить"}
                 </button>
               )}
             {displayed.action === "watch_status" && (

@@ -506,6 +506,10 @@ p {
   transform: translateY(-1px);
 }
 
+.btn:active:not(:disabled) {
+  transform: translateY(1px) scale(0.98);
+}
+
 .btn:disabled {
   opacity: 0.45;
   cursor: not-allowed;

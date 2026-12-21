@@ -29,6 +29,7 @@ export default function Top3Page() {
   const notifyError = (text: string) => setToast({ text, kind: "error" });
   const [active, setActive] = useState<{ card: Card; trailers: TrailerCandidate[] } | null>(null);
   const [moreLoading, setMoreLoading] = useState(false);
+  const [requestingIds, setRequestingIds] = useState<Record<string, boolean>>({});
   const { requests, track } = useRequestTracking();
   const { quality, choose: chooseQuality } = useRequestQuality(id);
 
@@ -55,6 +56,8 @@ export default function Top3Page() {
   };
 
   const requestTitle = async (card: Card) => {
+    if (requestingIds[card.title_id]) return;
+    setRequestingIds((prev) => ({ ...prev, [card.title_id]: true }));
     try {
       markSelected(card);
       const request = await api.createRequest(
@@ -69,6 +72,12 @@ export default function Top3Page() {
       );
     } catch (err) {
       notifyError(err instanceof Error ? err.message : "Не удалось создать заявку");
+    } finally {
+      setRequestingIds((prev) => {
+        const next = { ...prev };
+        delete next[card.title_id];
+        return next;
+      });
     }
   };
 
@@ -156,6 +165,7 @@ export default function Top3Page() {
             onRemind={() => notify("Напомним, когда появится релиз")}
             progress={requests[card.title_id]?.progress}
             upgradeSelected={isQualityUpgrade(quality, card.library_quality)}
+            requesting={Boolean(requestingIds[card.title_id])}
             trailersKnown
           />
         ))}

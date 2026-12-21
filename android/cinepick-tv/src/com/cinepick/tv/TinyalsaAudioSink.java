@@ -2,8 +2,12 @@ package com.cinepick.tv;
 
 import android.content.Context;
 import android.media.AudioDeviceInfo;
+import android.media.AudioFormat;
+import android.media.AudioTrack;
 import android.os.SystemClock;
+import android.system.ErrnoException;
 import android.system.Os;
+import android.system.OsConstants;
 import android.util.Log;
 
 import androidx.media3.common.AudioAttributes;
@@ -13,32 +17,64 @@ import androidx.media3.common.Format;
 import androidx.media3.common.MimeTypes;
 import androidx.media3.common.PlaybackParameters;
 import androidx.media3.common.util.Clock;
+import androidx.media3.common.util.Util;
 import androidx.media3.exoplayer.audio.AudioCapabilities;
 import androidx.media3.exoplayer.audio.AudioOffloadSupport;
 import androidx.media3.exoplayer.audio.AudioOutputProvider;
 import androidx.media3.exoplayer.audio.AudioSink;
 import androidx.media3.exoplayer.analytics.PlayerId;
 
+import java.io.BufferedReader;
 import java.io.File;
+import java.io.FileDescriptor;
+import java.io.FileInputStream;
 import java.io.FileOutputStream;
-import java.io.InputStream;
+import java.io.InputStreamReader;
+import java.io.OutputStream;
 import java.nio.ByteBuffer;
+import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Collections;
+import java.util.Comparator;
+import java.util.List;
+import java.util.Locale;
 import java.util.concurrent.LinkedBlockingQueue;
 
 /**
  * AC-3 через tinyalsa: пишем IEC61937-бурсты в FIFO, tinyplay (root)
- * выводит их в SPDIF card 1. Запись идёт в отдельном потоке, поэтому
- * playback-поток Media3 не блокируется и видео не тормозит.
+ * выводит их в SPDIF-устройство. Карта/устройство выбираются по
+ * /proc/asound/pcm, поэтому номер не зависит от того, какая карта
+ * оказалась card 1 (на X96 Android 9 это USB-запись). Запись идёт в
+ * отдельном потоке, поэтому playback-поток Media3 не блокируется и
+ * видео не тормозит.
  */
 final class TinyalsaAudioSink implements AudioSink {
 
     private static final String TAG = "CinePickTinySink";
-    private static final int[] AC3_WORDS_48K = {
-            64, 64, 80, 80, 96, 96, 112, 112, 128, 128, 160, 160, 192, 192,
-            224, 224, 256, 256, 320, 320, 384, 384, 448, 448, 512, 512,
-            640, 640, 768, 768, 896, 896, 1024, 1024, 1152, 1152,
-            1280, 1280
+    /** Частоты AC-3 по fscod: 0 — 48 кГц, 1 — 44,1 кГц, 2 — 32 кГц. */
+    private static final int[] AC3_SAMPLE_RATES = {48000, 44100, 32000};
+    /**
+     * Размер кадра AC-3 в байтах по [fscod][frmsizecod]: для 44,1 и 32 кГц
+     * размер отличается от 48 кГц, иначе синхрослово ищется не с той длины
+     * и кадры 44,1 кГц (например, WEBRip с AC-3 2.0) пропускаются целиком.
+     */
+    private static final int[][] AC3_FRAME_BYTES = {
+            // fscod 0 — 48 кГц
+            {128, 128, 160, 160, 192, 192, 224, 224, 256, 256, 320, 320,
+                    384, 384, 448, 448, 512, 512, 640, 640, 768, 768,
+                    896, 896, 1024, 1024, 1280, 1280, 1536, 1536, 1792, 1792,
+                    2048, 2048, 2304, 2304, 2560, 2560},
+            // fscod 1 — 44,1 кГц: нечётный frmsizecod на слово длиннее
+            {138, 140, 174, 176, 208, 210, 242, 244, 278, 280, 348, 350,
+                    416, 418, 486, 488, 556, 558, 696, 698, 834, 836,
+                    974, 976, 1114, 1116, 1392, 1394, 1670, 1672, 1950, 1952,
+                    2228, 2230, 2506, 2508, 2786, 2788},
+            // fscod 2 — 32 кГц
+            {192, 192, 240, 240, 288, 288, 336, 336, 384, 384, 480, 480,
+                    576, 576, 672, 672, 768, 768, 960, 960, 1152, 1152,
+                    1344, 1344, 1536, 1536, 1920, 1920, 2304, 2304, 2688, 2688,
+                    3072, 3072, 3456, 3456, 3840, 3840}
     };
     private static final int PCM_FRAME_BYTES = 6144;
     // тип данных в burst-info по IEC 61937: 0x01 — AC-3, 0x15 — E-AC3 (DD+)
@@ -46,8 +82,17 @@ final class TinyalsaAudioSink implements AudioSink {
     private static final int IEC_DATA_TYPE_EAC3 = 0x15;
     // 2 канала × 16 бит: 1536 сэмплов = 6144 байта
     private static final int PCM_BYTES_PER_SAMPLE = 4;
-    // AC-3 всегда 48 кГц: 1536 сэмплов = 32 мс
-    private static final long AC3_FRAME_US = 32_000L;
+    // AC-3 всегда 1536 сэмплов на кадр; длительность зависит от частоты.
+    private static final int AC3_FRAME_SAMPLES = 1536;
+    // Если tinyplay не открыл FIFO (нет SPDIF, ошибка su), не ждём вечно.
+    private static final long FIFO_OPEN_TIMEOUT_MS = 2500L;
+    // Сколько звука держать впереди реального воспроизведения (FIFO +
+    // ALSA + локальный буфер tinyplay). На паузе этот хвост доигрывается
+    // целыми бурстами до границы AC-3-кадра, поэтому он должен быть мал.
+    private static final long MAX_STAGED_FRAMES = 1536L * 4; // 128 мс
+    // Предел очереди декодированных бурстов (~10 с звука). При заполнении
+    // handleBuffer возвращает false (backpressure), а не выбрасывает старые.
+    private static final int MAX_QUEUED_BURSTS = 320;
 
     private final Context context;
     private final AudioSink delegate;
@@ -69,22 +114,30 @@ final class TinyalsaAudioSink implements AudioSink {
 
     private final LinkedBlockingQueue<Burst> queue = new LinkedBlockingQueue<>();
     private Process process;
-    private FileOutputStream output;
+    private OutputStream output;
     private File fifo;
+    private File script;
     private Thread writer;
     private volatile boolean writerRunning;
+    private volatile boolean writerPaused;
+    private volatile boolean writerWriting;
+    private final Object pauseLock = new Object();
+    private volatile boolean engineActive;
     private boolean bitstream;
     private int dataType = IEC_DATA_TYPE_AC3;
     /** Тип/частота системного пути: нужны, если AudioTrack упадёт в буфере. */
     private int systemDataType;
     private int systemSampleRate = 48000;
+    private AudioAttributes audioAttributes = AudioAttributes.DEFAULT;
     private boolean playing;
     private int sampleRate = 48000;
-    private long clockStartMediaUs;
-    private long clockStartUs;
-    private boolean clockRunning;
-    // PTS последнего буфера, отданного в FIFO: часы не должны убегать вперёд
-    private long lastWrittenPtsUs;
+    // Учёт медиа-времени passthrough по PTS первого буфера и кадрам hw_ptr
+    // ALSA; позиция не может обогнать последний записанный в FIFO бурст.
+    private final AudioClock audioClock = new AudioClock();
+    // Опрос hw_ptr из /proc/asound: даёт точную позицию звука без стенных часов.
+    private static final long PCM_POLL_MS = 10L;
+    private volatile boolean monitorRunning;
+    private Thread monitorThread;
     // Копия буфера для штатного sink с LITTLE_ENDIAN. Хранится между
     // вызовами: при недописанном буфере DefaultAudioSink требует тот же
     // самый объект, а duplicate() каждый раз создаёт новый.
@@ -132,21 +185,14 @@ final class TinyalsaAudioSink implements AudioSink {
         if (!bitstream) {
             return delegate.getCurrentPositionUs(sourceEnded);
         }
-        if (!clockRunning) {
-            return clockStartMediaUs;
-        }
-        long now = SystemClock.elapsedRealtimeNanos() / 1000L;
-        long estimate = clockStartMediaUs + (now - clockStartUs);
-        // звук дальше записанного играть не может: иначе видео уезжает вперёд
-        if (lastWrittenPtsUs > clockStartMediaUs && estimate > lastWrittenPtsUs) {
-            return lastWrittenPtsUs;
-        }
-        return estimate;
+        return audioClock.positionUs();
     }
 
     @Override
     public void configure(Format format, int specifiedBufferSize, int[] outputChannels)
             throws ConfigurationException {
+        stopMonitor();
+        audioClock.reset();
         int type = bitstreamType(format);
         if (type == 0) {
             bitstream = false;
@@ -156,18 +202,21 @@ final class TinyalsaAudioSink implements AudioSink {
             return;
         }
         // AC-3/E-AC3 сначала отдаём штатному AudioTrack, но только если
-        // приставка сама заявляет поддержку битстрима. На X96
-        // AudioCapabilities говорит «AC-3 нет» — раньше мы всё равно
-        // пробовали системный путь, получали ошибку записи и теряли звук.
-        // Теперь в этом случае сразу включаем tinyalsa.
+        // приставка сама заявляет поддержку битстрима и трек реально
+        // создаётся. AudioCapabilities на X96_X6 (Android 11) говорит AC3=true,
+        // но AudioTrack.Builder падает с «Cannot create AudioTrack» (-38):
+        // DefaultAudioSink хранит эту ошибку 200 мс и возвращает false, а
+        // ExoPlayer в буферизации больше не зовёт handleBuffer — плеер
+        // остаётся чёрным и до catch дело не доходит. Поэтому проверяем
+        // создание AudioTrack сразу в configure, до старта рендера.
         systemDataType = type;
         systemSampleRate = format.sampleRate > 0 ? format.sampleRate : 48000;
-        if (systemSupports(format)) {
+        if (systemSupports(format)
+                && systemPassthroughAvailable(format, specifiedBufferSize)) {
             try {
                 stopEngine();
                 delegate.configure(format, specifiedBufferSize, outputChannels);
                 bitstream = false;
-                clockRunning = false;
                 Log.i(TAG, "bitstream через системный AudioTrack: " + format.sampleMimeType);
                 return;
             } catch (Exception exc) {
@@ -185,10 +234,264 @@ final class TinyalsaAudioSink implements AudioSink {
         bitstream = true;
         dataType = type;
         sampleRate = format.sampleRate > 0 ? format.sampleRate : 48000;
+        audioClock.setSampleRate(sampleRate);
         startEngine();
-        clockRunning = false;
         Log.i(TAG, "tinyalsa configured rate=" + sampleRate
                 + " type=0x" + Integer.toHexString(dataType));
+    }
+
+    /** Playback-устройство SPDIF из /proc/asound/pcm. */
+    static final class SpdifDevice {
+        final int card;
+        final int device;
+        final String name;
+
+        SpdifDevice(int card, int device, String name) {
+            this.card = card;
+            this.device = device;
+            this.name = name;
+        }
+    }
+
+    /**
+     * Разбирает строки /proc/asound/pcm и возвращает playback-устройства
+     * с SPDIF в имени, лучшие первыми. Маршрут spdifb2hdmi уходит в HDMI,
+     * поэтому обычный SPDIF (оптика) должен быть раньше него.
+     */
+    static List<SpdifDevice> parseSpdifDevices(String pcmList) {
+        List<SpdifDevice> found = new ArrayList<>();
+        if (pcmList == null) {
+            return found;
+        }
+        for (String line : pcmList.split("\\r?\\n")) {
+            String[] parts = line.split(":");
+            if (parts.length < 3) {
+                continue;
+            }
+            String head = parts[0].trim();
+            int dash = head.indexOf('-');
+            if (dash <= 0 || dash != head.lastIndexOf('-')) {
+                continue;
+            }
+            int card;
+            int device;
+            try {
+                card = Integer.parseInt(head.substring(0, dash).trim());
+                device = Integer.parseInt(head.substring(dash + 1).trim());
+            } catch (NumberFormatException exc) {
+                continue;
+            }
+            String name = parts[1].trim();
+            if (!name.toUpperCase(Locale.ROOT).contains("SPDIF")) {
+                continue;
+            }
+            boolean playback = false;
+            for (int i = 2; i < parts.length; i++) {
+                if ("playback 1".equals(parts[i].trim())) {
+                    playback = true;
+                    break;
+                }
+            }
+            if (!playback) {
+                continue;
+            }
+            found.add(new SpdifDevice(card, device, name));
+        }
+        Collections.sort(found, new Comparator<SpdifDevice>() {
+            @Override
+            public int compare(SpdifDevice a, SpdifDevice b) {
+                int byRank = spdifRank(a) - spdifRank(b);
+                if (byRank != 0) {
+                    return byRank;
+                }
+                if (a.card != b.card) {
+                    return a.card - b.card;
+                }
+                return a.device - b.device;
+            }
+        });
+        return found;
+    }
+
+    private static int spdifRank(SpdifDevice device) {
+        String upper = device.name.toUpperCase(Locale.ROOT);
+        int score = 0;
+        if (upper.contains("HDMI")) {
+            score += 10;
+        }
+        if (upper.contains("SPDIF-B")) {
+            score += 1;
+        }
+        return score;
+    }
+
+    private static SpdifDevice selectSpdifDevice() {
+        List<SpdifDevice> candidates = parseSpdifDevices(
+                readText(new File("/proc/asound/pcm")));
+        for (SpdifDevice candidate : candidates) {
+            File node = new File("/dev/snd/pcmC" + candidate.card
+                    + "D" + candidate.device + "p");
+            if (node.exists()) {
+                return candidate;
+            }
+        }
+        return candidates.isEmpty() ? null : candidates.get(0);
+    }
+
+    private static String readText(File file) {
+        try (FileInputStream in = new FileInputStream(file)) {
+            byte[] buf = new byte[4096];
+            StringBuilder text = new StringBuilder();
+            int read;
+            while ((read = in.read(buf)) > 0) {
+                text.append(new String(buf, 0, read, StandardCharsets.UTF_8));
+            }
+            return text.toString();
+        } catch (Exception exc) {
+            return null;
+        }
+    }
+
+    /**
+     * Скрипт-сторож для tinyplay. Передаём его файлом, а не через
+     * `su 0 sh -c "..."`: su на прошивке X96 склеивает argv через пробел
+     * и отдаёт строку в sh -c, из-за чего кавычки и `$1` ломаются и
+     * tinyplay вообще не запускается.
+     */
+    private static void writeEngineScript(File target) throws java.io.IOException {
+        String text = "#!/system/bin/sh\n"
+                + "tinyplay \"$1\" -D \"$2\" -d \"$3\" -p 1536 -n 2 &\n"
+                + "tp=$!\n"
+                + "while [ -d \"/proc/$4\" ] && kill -0 $tp 2>/dev/null; do sleep 2; done\n"
+                + "kill -9 $tp 2>/dev/null\n";
+        try (FileOutputStream out = new FileOutputStream(target)) {
+            out.write(text.getBytes(StandardCharsets.UTF_8));
+            out.flush();
+        }
+    }
+
+    /**
+     * Неблокирующий писатель в FIFO: O_NONBLOCK остаётся, а EAGAIN
+     * обрабатывается в потоке-писателе (не в playback-потоке).
+     */
+    private static final class FifoOutputStream extends OutputStream {
+        private final FileDescriptor fd;
+        private volatile boolean closed;
+
+        FifoOutputStream(FileDescriptor fd) {
+            this.fd = fd;
+        }
+
+        @Override
+        public void write(int b) throws java.io.IOException {
+            write(new byte[]{(byte) b}, 0, 1);
+        }
+
+        @Override
+        public void write(byte[] data, int offset, int length) throws java.io.IOException {
+            int position = offset;
+            int end = offset + length;
+            while (position < end) {
+                if (closed) {
+                    throw new java.io.IOException("FIFO closed");
+                }
+                try {
+                    int written = Os.write(fd, data, position, end - position);
+                    if (written <= 0) {
+                        throw new java.io.IOException("FIFO write returned " + written);
+                    }
+                    position += written;
+                } catch (ErrnoException exc) {
+                    if (exc.errno == OsConstants.EAGAIN) {
+                        try {
+                            Thread.sleep(5L);
+                        } catch (InterruptedException interrupted) {
+                            Thread.currentThread().interrupt();
+                            throw new java.io.IOException("FIFO write interrupted", interrupted);
+                        }
+                        continue;
+                    }
+                    if (exc.errno == OsConstants.EINTR) {
+                        continue;
+                    }
+                    throw new java.io.IOException("FIFO write failed: errno " + exc.errno, exc);
+                }
+            }
+        }
+
+        @Override
+        public void close() {
+            if (closed) {
+                return;
+            }
+            closed = true;
+            try {
+                Os.close(fd);
+            } catch (Exception ignored) {
+            }
+        }
+    }
+
+    /**
+     * Открыть FIFO на запись, не блокируя playback-поток. Без читателя
+     * O_WRONLY|O_NONBLOCK сразу возвращает ENXIO; ждём tinyplay до таймаута.
+     */
+    private static OutputStream openFifoWriter(File fifo, long timeoutMs)
+            throws Exception {
+        long deadline = SystemClock.elapsedRealtime() + timeoutMs;
+        String path = fifo.getAbsolutePath();
+        FileDescriptor fd = null;
+        while (true) {
+            try {
+                fd = Os.open(path, OsConstants.O_WRONLY | OsConstants.O_NONBLOCK, 0666);
+                break;
+            } catch (ErrnoException exc) {
+                if (exc.errno != OsConstants.ENXIO
+                        && exc.errno != OsConstants.ENOENT) {
+                    throw exc;
+                }
+                if (SystemClock.elapsedRealtime() >= deadline) {
+                    throw new IllegalStateException(
+                            "tinyplay не открыл FIFO за " + timeoutMs + " мс");
+                }
+                Thread.sleep(20L);
+            }
+        }
+        return new FifoOutputStream(fd);
+    }
+
+    private void drainEngineOutput(Process started) {
+        if (started == null) {
+            return;
+        }
+        BufferedReader reader = null;
+        try {
+            reader = new BufferedReader(new InputStreamReader(
+                    started.getInputStream(), StandardCharsets.UTF_8));
+            String line;
+            int logged = 0;
+            while ((line = reader.readLine()) != null) {
+                if (line.trim().isEmpty()) {
+                    continue;
+                }
+                if (logged < 20) {
+                    Log.i(TAG, "tinyplay: " + line);
+                    logged += 1;
+                }
+            }
+        } catch (Exception ignored) {
+        } finally {
+            if (reader != null) {
+                try {
+                    reader.close();
+                } catch (Exception ignored) {
+                }
+            }
+            if (process == started) {
+                engineActive = false;
+            }
+            Log.w(TAG, "tinyplay завершился");
+        }
     }
 
     private void startEngine() throws ConfigurationException {
@@ -196,47 +499,151 @@ final class TinyalsaAudioSink implements AudioSink {
         // иначе новый процесс получает «Device or resource busy».
         stopEngine();
         try {
+            SpdifDevice spdif = selectSpdifDevice();
+            if (spdif == null) {
+                throw new IllegalStateException("в /proc/asound/pcm нет SPDIF playback");
+            }
             fifo = new File(context.getFilesDir(), "spdif.fifo");
             if (fifo.exists() && !fifo.delete()) {
                 throw new IllegalStateException("не удалось удалить fifo");
             }
             Os.mkfifo(fifo.getAbsolutePath(), 0666);
-            // сторож: если процесс приложения умрёт (система убила, force-stop),
-            // tinyplay не должен остаться держать оптику
+            script = new File(context.getFilesDir(), "tinyalsa_engine.sh");
+            writeEngineScript(script);
+            // Только простые аргументы без пробелов/кавычек: su этого ROM
+            // склеивает их в одну строку и выполняет через sh -c.
             int appPid = android.os.Process.myPid();
-            String watchdog = "tinyplay \"$1\" -D 1 -d 0 & tp=$!; "
-                    + "while [ -d /proc/" + appPid + " ] && kill -0 $tp 2>/dev/null; "
-                    + "do sleep 2; done; kill -9 $tp 2>/dev/null";
-            ProcessBuilder builder = new ProcessBuilder("su", "0", "sh", "-c", watchdog,
-                    "sh", fifo.getAbsolutePath());
+            ProcessBuilder builder = new ProcessBuilder("su", "0", "sh",
+                    script.getAbsolutePath(), fifo.getAbsolutePath(),
+                    String.valueOf(spdif.card), String.valueOf(spdif.device),
+                    String.valueOf(appPid));
             builder.redirectErrorStream(true);
-            process = builder.start();
+            String statusPath = pcmStatusPath(spdif.card, spdif.device);
+            long staleOwner = readPcmOwner(statusPath);
+            audioClock.onEngineRestart();
+            final Process started = builder.start();
+            process = started;
+            engineActive = true;
+            startMonitor(statusPath, staleOwner);
             new Thread(new Runnable() {
                 @Override
                 public void run() {
-                    InputStream in = process == null ? null : process.getInputStream();
-                    if (in == null) {
-                        return;
-                    }
-                    byte[] buf = new byte[512];
-                    try {
-                        while (in.read(buf) >= 0) {
-                        }
-                    } catch (Exception ignored) {
-                    }
+                    drainEngineOutput(started);
                 }
             }, "tinyplay-out").start();
-            output = new FileOutputStream(fifo);
-            writeWavHeader(output);
+            output = openFifoWriter(fifo, FIFO_OPEN_TIMEOUT_MS);
+            writeWavHeader(output, sampleRate);
             startWriter();
-            Log.i(TAG, "tinyplay started");
+            Log.i(TAG, "tinyplay started card=" + spdif.card
+                    + " dev=" + spdif.device + " (" + spdif.name + ")");
         } catch (Exception exc) {
             stopEngine();
             throw new ConfigurationException("tinyplay не запустился: " + exc, null);
         }
     }
 
-    private static void writeWavHeader(FileOutputStream out) throws java.io.IOException {
+    private static String pcmStatusPath(int card, int device) {
+        return "/proc/asound/card" + card + "/pcm" + device + "p/sub0/status";
+    }
+
+    /** owner_pid из status: -1, если PCM ещё никем не открыт. */
+    private static long readPcmOwner(String statusPath) {
+        PcmStatus status = readPcmStatus(statusPath);
+        return status == null ? -1L : status.ownerPid;
+    }
+
+    static final class PcmStatus {
+        long ownerPid = -1L;
+        long hwPtr = -1L;
+    }
+
+    /** Разбор /proc/asound/.../status: owner_pid и hw_ptr (кадры 48 кГц). */
+    static PcmStatus parsePcmStatus(String text) {
+        if (text == null) {
+            return null;
+        }
+        PcmStatus status = new PcmStatus();
+        boolean hasHw = false;
+        for (String line : text.split("\n")) {
+            int colon = line.indexOf(':');
+            if (colon <= 0) {
+                continue;
+            }
+            String key = line.substring(0, colon).trim();
+            String value = line.substring(colon + 1).trim();
+            try {
+                if ("owner_pid".equals(key)) {
+                    status.ownerPid = Long.parseLong(value);
+                } else if ("hw_ptr".equals(key)) {
+                    status.hwPtr = Long.parseLong(value);
+                    hasHw = true;
+                }
+            } catch (NumberFormatException ignored) {
+            }
+        }
+        return hasHw ? status : null;
+    }
+
+    private static PcmStatus readPcmStatus(String path) {
+        String text = readText(new File(path));
+        return text == null ? null : parsePcmStatus(text);
+    }
+
+    private void startMonitor(final String statusPath, final long staleOwner) {
+        stopMonitor();
+        monitorRunning = true;
+        monitorThread = new Thread(new Runnable() {
+            @Override
+            public void run() {
+                boolean accepted = false;
+                long owner = -1L;
+                while (monitorRunning) {
+                    try {
+                        PcmStatus status = readPcmStatus(statusPath);
+                        if (status != null) {
+                            if (!accepted) {
+                                if (status.ownerPid > 0L && status.ownerPid != staleOwner) {
+                                    accepted = true;
+                                    owner = status.ownerPid;
+                                    audioClock.onHwFrames(status.hwPtr);
+                                }
+                            } else if (status.ownerPid == owner) {
+                                audioClock.onHwFrames(status.hwPtr);
+                            }
+                        }
+                        Thread.sleep(PCM_POLL_MS);
+                    } catch (InterruptedException exc) {
+                        return;
+                    } catch (Exception ignored) {
+                        try {
+                            Thread.sleep(PCM_POLL_MS);
+                        } catch (InterruptedException exc) {
+                            return;
+                        }
+                    }
+                }
+            }
+        }, "tinyalsa-pcm-monitor");
+        monitorThread.setDaemon(true);
+        monitorThread.start();
+    }
+
+    private void stopMonitor() {
+        monitorRunning = false;
+        Thread old = monitorThread;
+        monitorThread = null;
+        if (old != null) {
+            old.interrupt();
+            try {
+                old.join(150L);
+            } catch (InterruptedException exc) {
+                Thread.currentThread().interrupt();
+            }
+        }
+    }
+
+    private static void writeWavHeader(OutputStream out, int rate)
+            throws java.io.IOException {
         ByteBuffer h = ByteBuffer.allocate(44).order(java.nio.ByteOrder.LITTLE_ENDIAN);
         h.put(new byte[]{'R', 'I', 'F', 'F'});
         h.putInt(0xFFFFFFFF);
@@ -244,9 +651,9 @@ final class TinyalsaAudioSink implements AudioSink {
         h.putInt(16);
         h.putShort((short) 1);
         h.putShort((short) 2);
-        h.putInt(48000);
-        h.putInt(48000 * 4);
-        h.putShort((short) 4);
+        h.putInt(rate);
+        h.putInt(rate * PCM_BYTES_PER_SAMPLE);
+        h.putShort((short) PCM_BYTES_PER_SAMPLE);
         h.putShort((short) 16);
         h.put(new byte[]{'d', 'a', 't', 'a'});
         h.putInt(0xFFFFFFFF);
@@ -254,37 +661,80 @@ final class TinyalsaAudioSink implements AudioSink {
         out.flush();
     }
 
+    /** Длительность бурста по числу байт PCM stereo 16 бит на данной частоте. */
+    static long burstDurationUs(int padBytes, int rate) {
+        return (long) padBytes * 1_000_000L / ((long) rate * PCM_BYTES_PER_SAMPLE);
+    }
+
     private void startWriter() {
-        if (writerRunning) {
-            return;
+        synchronized (pauseLock) {
+            writerPaused = !playing;
+            pauseLock.notifyAll();
+            if (writerRunning && writer != null && writer.isAlive()) {
+                return;
+            }
+            writerRunning = true;
         }
-        writerRunning = true;
         writer = new Thread(new Runnable() {
             @Override
             public void run() {
-                while (writerRunning) {
+                Thread self = Thread.currentThread();
+                long writtenFrames = 0L;
+                while (true) {
                     Burst burst;
-                    try {
-                        burst = queue.take();
-                    } catch (InterruptedException exc) {
-                        return;
-                    }
-                    FileOutputStream out = output;
-                    if (out == null) {
-                        continue;
-                    }
-                    try {
-                        out.write(burst.data);
-                        lastWrittenPtsUs = burst.ptsUs;
-                        // добиваем кадр до длительности звука: иначе часы
-                        // уезжают и видео расходится со звуком
-                        int pad = burst.padBytes - burst.data.length;
-                        if (pad > 0) {
-                            out.write(new byte[pad]);
+                    synchronized (pauseLock) {
+                        while (writerRunning && writer == self) {
+                            boolean idle = writerPaused || queue.isEmpty();
+                            boolean congested = !idle
+                                    && writtenFrames - audioClock.playedFrames()
+                                            >= MAX_STAGED_FRAMES;
+                            if (!idle && !congested) {
+                                break;
+                            }
+                            try {
+                                // при congestion просыпаемся по таймеру:
+                                // hw_ptr двигает отдельный поток-монитор
+                                pauseLock.wait(idle ? 0L : 10L);
+                            } catch (InterruptedException exc) {
+                                return;
+                            }
                         }
-                        out.flush();
-                    } catch (Exception exc) {
-                        // пауза/рестарт закрывает FIFO — это штатно
+                        if (!writerRunning || writer != self) {
+                            return;
+                        }
+                        burst = queue.poll();
+                        if (burst == null) {
+                            continue;
+                        }
+                        writerWriting = true;
+                    }
+                    // Бурст пишется целиком: прерывание посреди него
+                    // сдвигает IEC61937-поток и даёт треск на приёмнике.
+                    OutputStream out = output;
+                    boolean failed = false;
+                    if (out != null) {
+                        try {
+                            out.write(burst.data);
+                            // добиваем кадр до длительности звука: иначе часы
+                            // уезжают и видео расходится со звуком
+                            int pad = burst.padBytes - burst.data.length;
+                            if (pad > 0) {
+                                out.write(new byte[pad]);
+                            }
+                            out.flush();
+                            audioClock.onWritten(burst.ptsUs,
+                                    burstDurationUs(burst.padBytes, sampleRate));
+                            writtenFrames += burst.padBytes / PCM_BYTES_PER_SAMPLE;
+                        } catch (Exception exc) {
+                            failed = true;
+                        }
+                    }
+                    synchronized (pauseLock) {
+                        writerWriting = false;
+                        pauseLock.notifyAll();
+                    }
+                    if (failed) {
+                        Log.w(TAG, "writer failed");
                         return;
                     }
                 }
@@ -294,21 +744,46 @@ final class TinyalsaAudioSink implements AudioSink {
     }
 
     private void stopWriter() {
-        stopWriter(true);
+        Thread old;
+        synchronized (pauseLock) {
+            writerRunning = false;
+            writerPaused = false;
+            old = writer;
+            writer = null;
+            pauseLock.notifyAll();
+        }
+        if (old != null) {
+            old.interrupt();
+            try {
+                old.join(200L);
+            } catch (InterruptedException exc) {
+                Thread.currentThread().interrupt();
+            }
+        }
+        queue.clear();
     }
 
     /**
-     * @param clearQueue сбросить уже принятые буферы (при остановке движка)
-     *                   или оставить их до продолжения (пауза)
+     * Останавливает запись на границе бурста, не разрывая его:
+     * pause() затем замораживает tinyplay, а на play() запись
+     * продолжается с того же места без щелчков и сдвига потока.
      */
-    private void stopWriter(boolean clearQueue) {
-        writerRunning = false;
-        if (writer != null) {
-            writer.interrupt();
-            writer = null;
-        }
-        if (clearQueue) {
-            queue.clear();
+    private void pauseWriter() {
+        synchronized (pauseLock) {
+            writerPaused = true;
+            long deadline = SystemClock.elapsedRealtime() + 1500L;
+            while (writerRunning && writerWriting) {
+                long left = deadline - SystemClock.elapsedRealtime();
+                if (left <= 0L) {
+                    break;
+                }
+                try {
+                    pauseLock.wait(left);
+                } catch (InterruptedException exc) {
+                    Thread.currentThread().interrupt();
+                    break;
+                }
+            }
         }
     }
 
@@ -316,8 +791,8 @@ final class TinyalsaAudioSink implements AudioSink {
     private static void waitForTinyplayExit() {
         for (int i = 0; i < 10; i++) {
             try {
-                Process check = new ProcessBuilder("su", "0", "sh", "-c",
-                        "pidof tinyplay").start();
+                Process check = new ProcessBuilder("su", "0",
+                        "pidof", "tinyplay").start();
                 java.io.InputStream in = check.getInputStream();
                 byte[] buf = new byte[64];
                 int read = in.read(buf);
@@ -352,6 +827,8 @@ final class TinyalsaAudioSink implements AudioSink {
     }
 
     private void stopEngine() {
+        engineActive = false;
+        stopMonitor();
         stopWriter();
         try {
             // именно -9: после паузы tinyplay стоит на SIGSTOP, а SIGTERM такой
@@ -377,20 +854,19 @@ final class TinyalsaAudioSink implements AudioSink {
         if (fifo != null) {
             fifo.delete();
         }
+        if (script != null) {
+            script.delete();
+            script = null;
+        }
     }
 
     @Override
     public void play() {
+        Log.i(TAG, "play pos=" + audioClock.positionUs()
+                + " writtenEnd=" + audioClock.writtenEndUs()
+                + " q=" + queue.size());
         playing = true;
         if (bitstream) {
-            Burst head = queue.peek();
-            if (head != null) {
-                // продолжаем с того звука, который сейчас пойдёт в FIFO,
-                // а не с «примерно там», где был pause()
-                clockStartMediaUs = head.ptsUs;
-            } else if (lastWrittenPtsUs > 0L) {
-                clockStartMediaUs = lastWrittenPtsUs;
-            }
             if (output == null) {
                 new Thread(new Runnable() {
                     @Override
@@ -399,31 +875,19 @@ final class TinyalsaAudioSink implements AudioSink {
                     }
                 }, "tiny-restart").start();
             } else {
-                // снимаем SIGSTOP и продолжаем писать в тот же FIFO
-                signal("CONT");
+                // tinyplay спал на чтении FIFO или ждал данные: просто
+                // продолжаем писать, без SIGSTOP/SIGCONT и без XRUN на паузе.
                 startWriter();
             }
         } else {
             delegate.play();
         }
-        clockStartUs = SystemClock.elapsedRealtimeNanos() / 1000L;
-        clockRunning = bitstream;
-    }
-
-    private void signal(String name) {
-        try {
-            Process p = new ProcessBuilder("su", "0", "sh", "-c",
-                    "kill -" + name + " $(pidof tinyplay)").start();
-            int rc = p.waitFor();
-            Log.i(TAG, "signal " + name + " rc=" + rc);
-        } catch (Exception exc) {
-            Log.e(TAG, "signal " + name + " failed", exc);
-        }
     }
 
     @Override
     public void handleDiscontinuity() {
-        clockRunning = false;
+        stopMonitor();
+        audioClock.flush();
         if (bitstream) {
             restartEngine();
         } else {
@@ -464,10 +928,17 @@ final class TinyalsaAudioSink implements AudioSink {
                 return handleBuffer(buffer, presentationTimeUs, encodedAccessUnitCount);
             }
         }
-        if (!clockRunning) {
-            clockStartMediaUs = presentationTimeUs;
-            clockStartUs = SystemClock.elapsedRealtimeNanos() / 1000L;
-            clockRunning = true;
+        audioClock.anchorIfNeeded(presentationTimeUs);
+        if (!engineActive) {
+            // tinyplay уже вышел: видео идёт по часам, звук не копим.
+            return true;
+        }
+        // Backpressure вместо выброса старых бурстов: если ExoPlayer декодировал
+        // звук вперёд больше, чем держит очередь, возвращаем false и он
+        // повторит тот же буфер позже. Иначе из потока выпадали куски по
+        // несколько секунд, и звук уезжал далеко вперёд видео.
+        if (queue.size() >= MAX_QUEUED_BURSTS) {
+            return false;
         }
         int length = buffer.remaining();
         byte[] data = new byte[length];
@@ -489,7 +960,9 @@ final class TinyalsaAudioSink implements AudioSink {
         bitstream = true;
         dataType = systemDataType;
         sampleRate = systemSampleRate;
-        clockRunning = false;
+        audioClock.setSampleRate(sampleRate);
+        stopMonitor();
+        audioClock.reset();
         try {
             startEngine();
         } catch (ConfigurationException exc) {
@@ -498,8 +971,29 @@ final class TinyalsaAudioSink implements AudioSink {
         }
     }
 
+    /** Очередь ограничена backpressure в handleBuffer; здесь ничего не теряем. */
+    private void enqueue(Burst burst) {
+        queue.offer(burst);
+        synchronized (pauseLock) {
+            pauseLock.notifyAll();
+        }
+    }
+
+    static int ac3SampleRate(int fscod) {
+        return fscod >= 0 && fscod < AC3_SAMPLE_RATES.length
+                ? AC3_SAMPLE_RATES[fscod] : 0;
+    }
+
+    static int ac3FrameBytes(int fscod, int frmsizecod) {
+        if (fscod < 0 || fscod >= AC3_FRAME_BYTES.length
+                || frmsizecod < 0 || frmsizecod > 37) {
+            return 0;
+        }
+        return AC3_FRAME_BYTES[fscod][frmsizecod];
+    }
+
     private void handleAc3(byte[] data, long presentationTimeUs) {
-        long ptsUs = presentationTimeUs;
+        long frames = 0L;
         int offset = 0;
         while (offset + 8 <= data.length) {
             if ((data[offset] & 0xFF) != 0x0B || (data[offset + 1] & 0xFF) != 0x77) {
@@ -508,18 +1002,21 @@ final class TinyalsaAudioSink implements AudioSink {
             }
             int fscod = (data[offset + 4] >> 6) & 3;
             int frmsizecod = data[offset + 4] & 0x3F;
-            if (fscod != 0 || frmsizecod > 37) {
+            int rate = ac3SampleRate(fscod);
+            int size = ac3FrameBytes(fscod, frmsizecod);
+            if (rate == 0 || size == 0) {
                 offset++;
                 continue;
             }
-            int size = AC3_WORDS_48K[frmsizecod] * 2;
             if (offset + size > data.length) {
                 break;
             }
             byte[] burst = packBurst(Arrays.copyOfRange(data, offset, offset + size),
                     IEC_DATA_TYPE_AC3);
-            queue.offer(new Burst(burst, ptsUs, PCM_FRAME_BYTES));
-            ptsUs += AC3_FRAME_US;
+            long ptsUs = presentationTimeUs
+                    + frames * AC3_FRAME_SAMPLES * 1_000_000L / rate;
+            enqueue(new Burst(burst, ptsUs, PCM_FRAME_BYTES));
+            frames += 1L;
             offset += size;
         }
     }
@@ -551,7 +1048,7 @@ final class TinyalsaAudioSink implements AudioSink {
                 int samples = eac3Blocks(data, offset) * 256;
                 byte[] burst = packBurst(Arrays.copyOfRange(data, offset, offset + size),
                         IEC_DATA_TYPE_EAC3);
-                queue.offer(new Burst(burst, ptsUs, samples * PCM_BYTES_PER_SAMPLE));
+                enqueue(new Burst(burst, ptsUs, samples * PCM_BYTES_PER_SAMPLE));
                 ptsUs += rate > 0 ? (samples * 1_000_000L) / rate : 32_000L;
                 if (eac3Logged < 8) {
                     eac3Logged += 1;
@@ -636,7 +1133,7 @@ final class TinyalsaAudioSink implements AudioSink {
         if (!bitstream) {
             return delegate.hasPendingData();
         }
-        return !queue.isEmpty();
+        return !queue.isEmpty() || audioClock.hasPendingAudio();
     }
 
     @Override
@@ -661,6 +1158,9 @@ final class TinyalsaAudioSink implements AudioSink {
 
     @Override
     public void setAudioAttributes(AudioAttributes audioAttributes) {
+        if (audioAttributes != null) {
+            this.audioAttributes = audioAttributes;
+        }
         delegate.setAudioAttributes(audioAttributes);
     }
 
@@ -731,18 +1231,18 @@ final class TinyalsaAudioSink implements AudioSink {
 
     @Override
     public void pause() {
+        boolean wasPlaying = playing;
+        Log.i(TAG, "pause pos=" + audioClock.positionUs()
+                + " writtenEnd=" + audioClock.writtenEndUs()
+                + " q=" + queue.size());
         playing = false;
         if (bitstream) {
-            if (clockRunning) {
-                clockStartMediaUs = getCurrentPositionUs(false);
+            // Не SIGSTOP: writer просто перестаёт пополнять FIFO, tinyplay
+            // доигрывает остаток целых бурстов до границы кадра и засыпает
+            // на чтении. На resume запись продолжается с той же границы.
+            if (wasPlaying) {
+                pauseWriter();
             }
-            clockRunning = false;
-            // Очередь не чистим: tinyplay замирает по SIGSTOP ровно там, где
-            // звучал, и после SIGCONT продолжает с того же места. Раньше
-            // очередь сбрасывалась, а часы шли дальше — отсюда прыжок на
-            // глубину буфера (10–20 с).
-            stopWriter(false);
-            signal("STOP");
         } else {
             delegate.pause();
         }
@@ -750,7 +1250,8 @@ final class TinyalsaAudioSink implements AudioSink {
 
     @Override
     public void flush() {
-        clockRunning = false;
+        stopMonitor();
+        audioClock.flush();
         delegateBuffer = null;
         if (bitstream) {
             restartEngine();
@@ -761,6 +1262,8 @@ final class TinyalsaAudioSink implements AudioSink {
 
     @Override
     public void reset() {
+        stopMonitor();
+        audioClock.reset();
         stopEngine();
         delegateBuffer = null;
         delegate.reset();
@@ -770,6 +1273,69 @@ final class TinyalsaAudioSink implements AudioSink {
     public void release() {
         stopEngine();
         delegate.release();
+    }
+
+    /**
+     * Пробует создать системный AudioTrack с теми же параметрами, что и
+     * DefaultAudioSink: на части прошивок AudioCapabilities обещает AC-3,
+     * но AudioFlinger отклоняет такой трек (ошибка -38). Пробный трек сразу
+     * освобождается; false означает, что сразу идём в tinyalsa.
+     */
+    private boolean systemPassthroughAvailable(Format format, int specifiedBufferSize) {
+        String mime = format.sampleMimeType;
+        int encoding;
+        if (MimeTypes.AUDIO_AC3.equals(mime)) {
+            encoding = AudioFormat.ENCODING_AC3;
+        } else if (MimeTypes.AUDIO_E_AC3.equals(mime)
+                || MimeTypes.AUDIO_E_AC3_JOC.equals(mime)) {
+            encoding = AudioFormat.ENCODING_E_AC3;
+        } else {
+            return true;
+        }
+        int sampleRate = format.sampleRate > 0 ? format.sampleRate : 48000;
+        int channels = format.channelCount > 0 ? format.channelCount : 2;
+        int channelMask = Util.getAudioTrackChannelConfig(channels);
+        if (channelMask == 0) {
+            channelMask = android.media.AudioFormat.CHANNEL_OUT_STEREO;
+        }
+        int bufferSize = specifiedBufferSize > 0 ? specifiedBufferSize : 40000;
+        AudioTrack track = null;
+        try {
+            AudioFormat audioFormat = new AudioFormat.Builder()
+                    .setEncoding(encoding)
+                    .setSampleRate(sampleRate)
+                    .setChannelMask(channelMask)
+                    .build();
+            android.media.AudioAttributes attrs = audioAttributes != null
+                    ? audioAttributes.getPlatformAudioAttributes()
+                    : new android.media.AudioAttributes.Builder()
+                            .setUsage(android.media.AudioAttributes.USAGE_MEDIA)
+                            .setContentType(android.media.AudioAttributes.CONTENT_TYPE_MOVIE)
+                            .build();
+            track = new AudioTrack.Builder()
+                    .setAudioAttributes(attrs)
+                    .setAudioFormat(audioFormat)
+                    .setBufferSizeInBytes(bufferSize)
+                    .setTransferMode(AudioTrack.MODE_STREAM)
+                    .build();
+            if (track.getState() != AudioTrack.STATE_INITIALIZED) {
+                Log.w(TAG, "системный AudioTrack не инициализирован для " + mime
+                        + " — tinyalsa");
+                return false;
+            }
+            return true;
+        } catch (Exception exc) {
+            Log.w(TAG, "системный AudioTrack не создался для " + mime
+                    + " (" + channels + " ch, " + sampleRate + " Гц) — tinyalsa", exc);
+            return false;
+        } finally {
+            if (track != null) {
+                try {
+                    track.release();
+                } catch (Exception ignored) {
+                }
+            }
+        }
     }
 
     /** Поддерживает ли приставка этот битстрим через системный AudioTrack. */

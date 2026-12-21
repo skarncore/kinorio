@@ -19,6 +19,8 @@ interface Props {
   trailersKnown?: boolean;
   /** Выбранный профиль выше скачанного: кнопка «Включить» уступает запросу. */
   upgradeSelected?: boolean;
+  /** Запрос уже отправляется: кнопка заблокирована, чтобы не слать дубль. */
+  requesting?: boolean;
 }
 
 export default function MovieCard({
@@ -31,6 +33,7 @@ export default function MovieCard({
   compact = false,
   trailersKnown = false,
   upgradeSelected,
+  requesting = false,
 }: Props) {
   const upgrade = upgradeSelected ?? card.action === "request_upgrade";
   const canRequest = card.action === "request" || upgrade;
@@ -131,8 +134,13 @@ export default function MovieCard({
             </button>
           )}
           {canRequest && onRequest && (
-            <button className="btn btn-primary" onClick={() => onRequest(card)}>
-              {upgrade ? "Запросить лучшее" : "Запросить"}
+            <button
+              className="btn btn-primary"
+              onClick={() => onRequest(card)}
+              disabled={requesting}
+              aria-busy={requesting || undefined}
+            >
+              {requesting ? "Запрашиваю…" : upgrade ? "Запросить лучшее" : "Запросить"}
             </button>
           )}
           {card.action === "watch_status" && (
