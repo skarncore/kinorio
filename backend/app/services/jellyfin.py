@@ -16,6 +16,8 @@ from ..quality import library_quality_label
 from .base import cached_call
 
 TICKS = 10_000_000
+# Титры занимают до 10%: серия с прогрессом от 90% считается просмотренной.
+WATCHED_RATIO = 0.90
 
 HDR_VALUES = {"HDR", "HDR10", "HDR10+", "HLG", "DOVI", "DOLBYVISION", "DOLBY VISION"}
 
@@ -100,6 +102,73 @@ log = logging.getLogger(__name__)
 # свежий снимок библиотеки и суточный запасной на случай пересборки
 LIBRARY_STALE_TTL = 86400
 SERIES_QUALITY_WORKERS = 4
+# v2: ключ — (tmdb_id, media_type). У фильма и сериала TMDb id могут
+# совпасть (например, 676), и старый словарь по одному tmdb_id терял один
+# из двух элементов медиатеки.
+LIBRARY_CACHE_KIND = "library-v2"
+LIBRARY_STALE_CACHE_KIND = "library-last-v2"
+
+LibraryKey = tuple[int, str]
+
+
+def _media_type_of_info(info: dict[str, Any]) -> str:
+    media = str(info.get("media_type") or "").strip().lower()
+    if media:
+        return media
+    return "tv" if str(info.get("type") or "") == "Series" else "movie"
+
+
+def iter_library(library: dict[Any, dict[str, Any]] | None):
+    """Идём по медиатеке, понимая и новый (tmdb_id, media_type), и старый int-ключ."""
+    for raw_key, info in (library or {}).items():
+        if not isinstance(info, dict):
+            continue
+        if isinstance(raw_key, tuple) and len(raw_key) == 2:
+            try:
+                tmdb_id = int(raw_key[0])
+            except (TypeError, ValueError):
+                continue
+            media_type = str(raw_key[1] or "").strip().lower() or _media_type_of_info(info)
+        else:
+            try:
+                tmdb_id = int(raw_key)
+            except (TypeError, ValueError):
+                continue
+            media_type = _media_type_of_info(info)
+        yield tmdb_id, media_type, info
+
+
+def encode_library(data: dict[LibraryKey, dict[str, Any]]) -> dict[str, Any]:
+    """Словарь для JSON-кэша: ключи tuple в JSON превращаем в 'media:tmdb_id'."""
+    return {
+        f"{media}:{int(tmdb_id)}": info
+        for (tmdb_id, media), info in data.items()
+    }
+
+
+def decode_library(payload: Any) -> dict[LibraryKey, dict[str, Any]]:
+    if not isinstance(payload, dict):
+        return {}
+    result: dict[LibraryKey, dict[str, Any]] = {}
+    for raw_key, info in payload.items():
+        if not isinstance(info, dict):
+            continue
+        media = _media_type_of_info(info)
+        if isinstance(raw_key, str) and ":" in raw_key:
+            stored_media, raw_id = raw_key.split(":", 1)
+            try:
+                tmdb_id = int(raw_id)
+            except ValueError:
+                continue
+            media = stored_media.strip().lower() or media
+        else:
+            try:
+                tmdb_id = int(raw_key)
+            except (TypeError, ValueError):
+                continue
+        result[(tmdb_id, media)] = info
+    return result
+
 
 _library_refresh_lock = threading.Lock()
 _library_refreshing = False
@@ -306,40 +375,45 @@ class JellyfinClient:
         except Exception:
             return {"height": None, "hdr": False}
 
-    def library(self) -> dict[int, dict[str, Any]]:
+    def library(self) -> dict[LibraryKey, dict[str, Any]]:
         if self.mock:
-            result: dict[int, dict[str, Any]] = {}
+            result: dict[LibraryKey, dict[str, Any]] = {}
             for item in fixtures.library_items():
                 normalized = self._normalize(item)
                 if normalized:
-                    result[normalized["tmdb_id"]] = normalized
+                    result[(int(normalized["tmdb_id"]), _media_type_of_info(normalized))] = normalized
             return result
 
         if not self.enabled:
             return {}
 
-        fresh_key = make_key("jellyfin", "library")
-        stale_key = make_key("jellyfin", "library-last")
+        fresh_key = make_key("jellyfin", LIBRARY_CACHE_KIND)
+        stale_key = make_key("jellyfin", LIBRARY_STALE_CACHE_KIND)
 
         fresh = cache.get(fresh_key)
         if isinstance(fresh, dict):
-            # JSON-кэш возвращает ключи строками; наружу отдаём int.
-            return {int(key): value for key, value in fresh.items()}
+            return decode_library(fresh)
 
         stale = cache.get(stale_key)
         if isinstance(stale, dict):
             # отдаём прошлый снимок сразу, пересобираем в фоне
             self._refresh_library_async()
-            return {int(key): value for key, value in stale.items()}
+            return decode_library(stale)
 
         data = self._build_library()
         self._store_library(data)
-        return {int(key): value for key, value in data.items()}
+        return dict(data)
 
-    def _store_library(self, data: dict[int, dict[str, Any]]) -> None:
+    def _store_library(self, data: dict[LibraryKey, dict[str, Any]]) -> None:
         ttl = max(5, int(self.settings.jellyfin_library_ttl))
-        cache.set("jellyfin", make_key("jellyfin", "library"), data, ttl)
-        cache.set("jellyfin", make_key("jellyfin", "library-last"), data, LIBRARY_STALE_TTL)
+        payload = encode_library(data)
+        cache.set("jellyfin", make_key("jellyfin", LIBRARY_CACHE_KIND), payload, ttl)
+        cache.set(
+            "jellyfin",
+            make_key("jellyfin", LIBRARY_STALE_CACHE_KIND),
+            payload,
+            LIBRARY_STALE_TTL,
+        )
 
     @staticmethod
     def _sonarr_tmdb_by_path() -> dict[str, int]:
@@ -447,9 +521,9 @@ class JellyfinClient:
             return next(iter(candidates))
         return None
 
-    def _build_library(self) -> dict[int, dict[str, Any]]:
+    def _build_library(self) -> dict[LibraryKey, dict[str, Any]]:
         """Собирает медиатеку: фильмы сразу, качество сериалов параллельно."""
-        result: dict[int, dict[str, Any]] = {}
+        result: dict[LibraryKey, dict[str, Any]] = {}
         series: list[dict[str, Any]] = []
         by_path = self._sonarr_tmdb_by_path()
         title_by_year: dict[tuple[str, int, str], int] | None = None
@@ -469,7 +543,8 @@ class JellyfinClient:
                 continue
             if normalized.get("media_type") == "tv" and not normalized.get("resolution"):
                 series.append(normalized)
-            result[normalized["tmdb_id"]] = normalized
+            key = (int(normalized["tmdb_id"]), _media_type_of_info(normalized))
+            result[key] = normalized
 
         if series:
             with ThreadPoolExecutor(max_workers=SERIES_QUALITY_WORKERS) as pool:
@@ -517,17 +592,19 @@ class JellyfinClient:
         position = int(user_data.get("PlaybackPositionTicks") or 0) // TICKS
         duration = int(row.get("RunTimeTicks") or 0) // TICKS
         played = bool(user_data.get("Played"))
+        ratio = position / duration if duration > 0 else 0.0
+        watched = played or ratio >= WATCHED_RATIO
         progress = None
-        if played:
+        if watched:
             progress = 1.0
         elif duration > 0 and position > 0:
-            progress = round(min(1.0, position / duration), 4)
+            progress = round(min(1.0, ratio), 4)
         premiere = str(row.get("PremiereDate") or "")
         return {
             "in_library": bool(row.get("MediaSources")),
             # дата выхода нужна, когда нумерация сезонов у Sonarr и TMDb разная
             "air_date": premiere[:10] or None,
-            "watched": played,
+            "watched": watched,
             "progress": progress,
             "position_seconds": position,
             "duration_seconds": duration,
@@ -559,15 +636,18 @@ class JellyfinClient:
             )
         return result
 
-    def series_episodes(self, tmdb_id: int) -> dict[str, dict[str, Any]]:
+    def series_episodes(
+        self, tmdb_id: int, *, fresh: bool = False
+    ) -> dict[str, dict[str, Any]]:
         """Статусы серий сериала: файл, просмотр, позиция.
 
         Ключ — ``"<сезон>:<серия>"``. Кэш короткий: после просмотра статус
         должен обновиться без ожидания фоновой синхронизации.
+        `fresh=True` — перечитать Jellyfin прямо сейчас (возврат из плеера).
         """
         if self.mock or not self.enabled:
             return {}
-        item = self.library().get(int(tmdb_id))
+        item = library_item(self.library(), tmdb_id, "tv")
         if not item or item.get("media_type") != "tv" or not item.get("item_id"):
             return {}
         series_id = str(item["item_id"])
@@ -605,13 +685,16 @@ class JellyfinClient:
                 result[f"{season}:{number}"] = self.episode_state(row)
             return result
 
+        key = make_key("jellyfin", "series-episodes", tmdb_id)
+        if fresh:
+            try:
+                result = load()
+                cache.set("jellyfin", key, result, 30)
+                return result
+            except Exception:
+                pass
         try:
-            return cached_call(
-                "jellyfin",
-                make_key("jellyfin", "series-episodes", tmdb_id),
-                30,
-                load,
-            )
+            return cached_call("jellyfin", key, 30, load)
         except Exception:
             return {}
 
@@ -810,10 +893,11 @@ class JellyfinClient:
 
         def state(row: dict[str, Any]) -> tuple[bool, int]:
             user_data = row.get("UserData") or {}
-            return (
-                bool(user_data.get("Played")),
-                int(user_data.get("PlaybackPositionTicks") or 0),
-            )
+            played = bool(user_data.get("Played"))
+            position = int(user_data.get("PlaybackPositionTicks") or 0)
+            duration = int(row.get("RunTimeTicks") or 0)
+            ratio = position / duration if duration > 0 else 0.0
+            return played or ratio >= WATCHED_RATIO, position
 
         for row in rows:
             played, position = state(row)
@@ -976,6 +1060,80 @@ class JellyfinClient:
         """Прямой поток Jellyfin и заголовки авторизации для прокси."""
         return self._url(f"/Videos/{item_id}/stream?static=true"), dict(self._headers)
 
+    def hls_target(self, item_id: str, rest: str) -> tuple[str, dict[str, str]]:
+        """HLS-транскод Jellyfin (плейлисты и сегменты) и заголовки для прокси."""
+        return self._url(f"/Videos/{item_id}/{rest}"), dict(self._headers)
+
+    def stop_encoding(self, play_session_id: str) -> bool:
+        """Остановить HLS-транскод Jellyfin и удалить его временные файлы.
+
+        Jellyfin 12.x принимает DELETE /Videos/ActiveEncodings с
+        playSessionId, deviceId и sessionId. Сессия принадлежит нашему
+        API-ключу (Client=CinePick), поэтому её id и deviceId берём из
+        /Sessions. Без этого старый ffmpeg после смены качества или выхода
+        из плеера продолжает писать сегменты, пока не сработает таймаут.
+        """
+        if self.mock:
+            return False
+        data = get_http().get_json(
+            "jellyfin", self._url("/Sessions"), headers=self._headers
+        )
+        sessions = data if isinstance(data, list) else data.get("Items", [])
+        session = next(
+            (
+                row
+                for row in sessions
+                if str(row.get("Client") or "") == "CinePick"
+                and row.get("Id")
+                and row.get("DeviceId")
+            ),
+            None,
+        )
+        if session is None:
+            first = next(
+                (
+                    row
+                    for row in sessions
+                    if str(row.get("Client") or "").startswith("CinePick")
+                    and row.get("Id")
+                    and row.get("DeviceId")
+                ),
+                None,
+            )
+            session = first
+        if session is None:
+            return False
+        get_http().request(
+            "jellyfin",
+            "DELETE",
+            self._url("/Videos/ActiveEncodings"),
+            params={
+                "playSessionId": play_session_id,
+                "deviceId": str(session["DeviceId"]),
+                "sessionId": str(session["Id"]),
+            },
+            headers=self._headers,
+        )
+        return True
+
+    def mark_played(self, item_id: str) -> None:
+        """Отметить элемент просмотренным штатным эндпоинтом Jellyfin.
+
+        В отличие от POST .../UserData, PlayedItems сам проставляет
+        LastPlayedDate и PlayCount, поэтому история не теряет дату.
+        """
+        if self.mock:
+            return
+        user = self._resolve_user()
+        if not user:
+            raise RuntimeError("не удалось определить пользователя Jellyfin")
+        get_http().request(
+            "jellyfin",
+            "POST",
+            self._url(f"/Users/{user}/Items/{item_id}/PlayedItems"),
+            headers=self._headers,
+        )
+
     def update_user_data(
         self,
         item_id: str,
@@ -1010,14 +1168,31 @@ class JellyfinClient:
 
 
 def library_item(
-    library: dict[int, dict[str, Any]], tmdb_id: int, media_type: str
+    library: dict[Any, dict[str, Any]], tmdb_id: int, media_type: str
 ) -> dict[str, Any] | None:
     """Элемент медиатеки с проверкой типа: у фильма и сериала id могут совпасть."""
-    info = library.get(int(tmdb_id))
+    if not isinstance(library, dict):
+        return None
+    try:
+        key_id = int(tmdb_id)
+    except (TypeError, ValueError):
+        return None
+    media = str(media_type or "").strip().lower()
+    if not key_id or not media:
+        return None
+    info = library.get((key_id, media))
     if info is None:
+        # Старый формат: ключ — только tmdb_id. Держим для тестов и
+        # снимков, собранных до перехода на (tmdb_id, media_type).
+        legacy = library.get(key_id)
+        if isinstance(legacy, dict) and (
+            not str(legacy.get("media_type") or "").strip() or _media_type_of_info(legacy) == media
+        ):
+            info = legacy
+    if not isinstance(info, dict):
         return None
     stored = str(info.get("media_type") or "").strip().lower()
-    if stored and stored != str(media_type or "").strip().lower():
+    if stored and stored != media:
         return None
     return info
 

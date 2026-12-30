@@ -67,3 +67,64 @@ def test_images_size_rewrites_upstream_path(client, monkeypatch):
     response = client.get("/api/images", params={"url": source, "size": "w342"})
     assert response.status_code == 200
     assert fake.calls == ["https://image.tmdb.org/t/p/w342/size-test.png"]
+
+
+def test_image_cache_extension_lookup_and_fresh(tmp_path, monkeypatch):
+    from app.services import image_cache
+
+    monkeypatch.setattr(image_cache, "data_root", lambda: tmp_path)
+    monkeypatch.setattr(image_cache, "_total_bytes", None)
+    monkeypatch.setattr(image_cache, "_puts_since_prune", 0)
+    key = "tmdb:https://image.tmdb.org/t/p/w500/abc.jpg"
+    image_cache.store(key, b"jpeg-bytes", "image/jpeg")
+
+    loaded = image_cache.load(key)
+    assert loaded == (b"jpeg-bytes", "image/jpeg")
+    assert image_cache.is_fresh(key, 60)
+    assert image_cache.load("tmdb:missing") is None
+    assert not image_cache.is_fresh("tmdb:missing", 60)
+
+
+def test_image_cache_checks_prune_periodically(tmp_path, monkeypatch):
+    from app.services import image_cache
+
+    monkeypatch.setattr(image_cache, "data_root", lambda: tmp_path)
+    monkeypatch.setattr(image_cache, "_total_bytes", 100)
+    monkeypatch.setattr(image_cache, "_puts_since_prune", 0)
+    calls: list[int] = []
+    monkeypatch.setattr(
+        image_cache, "_maybe_prune_async", lambda: calls.append(1)
+    )
+    for index in range(image_cache.PRUNE_EVERY):
+        image_cache.store(f"k{index}", b"x" * 10, "image/jpeg")
+    assert calls == [1]
+    assert image_cache._total_bytes == 100 + image_cache.PRUNE_EVERY * 10
+
+
+def test_image_cache_prune_removes_oldest_over_limit(tmp_path, monkeypatch):
+    from app.services import image_cache
+
+    monkeypatch.setattr(image_cache, "data_root", lambda: tmp_path)
+    monkeypatch.setattr(image_cache, "MAX_BYTES", 30)
+    monkeypatch.setattr(image_cache, "PRUNE_TO", 0.5)
+    images = tmp_path / "images"
+    images.mkdir()
+    for index in range(4):
+        path = images / f"file{index}.jpg"
+        path.write_bytes(b"x" * 10)
+        path.touch()
+    removed = image_cache.prune()
+    assert removed == 3
+    assert image_cache._total_bytes == 10
+
+
+def test_image_cache_skips_prune_scan_when_size_known(tmp_path, monkeypatch):
+    from app.services import image_cache
+
+    monkeypatch.setattr(image_cache, "data_root", lambda: tmp_path)
+    monkeypatch.setattr(image_cache, "_total_bytes", 0)
+    monkeypatch.setattr(image_cache, "_prune_running", False)
+    calls: list[int] = []
+    monkeypatch.setattr(image_cache, "prune", lambda: calls.append(1) or 0)
+    image_cache._maybe_prune_async()
+    assert calls == []

@@ -725,6 +725,48 @@ def test_render_command_crops_letterbox_bars():
     assert "crop=1920:804:0:138,scale=" in " ".join(cmd)
 
 
+def test_render_preview_applies_crop_to_every_segment(tmp_path, monkeypatch):
+    """Crop должен попасть на все куски одного источника, иначе concat падает."""
+    from pathlib import Path
+
+    from app.services import preview_render as pr
+
+    output = Path(tmp_path) / "movie-1.mp4"
+    captured: list[str] = []
+
+    monkeypatch.setattr(
+        pr,
+        "detect_content_crop",
+        lambda path, times, **kwargs: (1268, 850, 326, 116),
+    )
+
+    def fake_run(cmd, **kwargs):
+        captured.extend(cmd)
+        # render_preview проверяет, что временный файл не пустой
+        Path(cmd[-1]).write_bytes(b"mp4")
+        return SimpleNamespace(returncode=0, stdout="", stderr="")
+
+    monkeypatch.setattr(pr.subprocess, "run", fake_run)
+
+    segments = [
+        ps.SelectedSegment(source_index=0, start=100.0, duration=15.0, score=1.0),
+        ps.SelectedSegment(source_index=0, start=200.0, duration=15.0, score=1.0),
+        ps.SelectedSegment(source_index=0, start=300.0, duration=15.0, score=1.0),
+    ]
+    duration = pr.render_preview(
+        segments,
+        [{"local_path": "/media/movie.mkv"}],
+        output,
+        ffmpeg_bin="ffmpeg",
+        threads=2,
+    )
+
+    assert duration == 45.0
+    assert output.is_file()
+    joined = " ".join(captured)
+    assert joined.count("crop=1268:850:326:116,scale=") == 3
+
+
 def test_preview_worker_resets_stale_processing_on_start(db):
     row = TitlePreview(
         tmdb_id=999,

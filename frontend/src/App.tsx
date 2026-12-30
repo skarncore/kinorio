@@ -78,10 +78,14 @@ export default function App() {
         <Route path="/" element={altDesign ? <DesignHome /> : <HomePage />} />
         <Route path="/design-lab" element={<DesignLabPage />} />
         <Route path="/pick" element={<PickPage />} />
-        <Route path="/movies" element={<CatalogPage kind="movies" />} />
-        <Route path="/series" element={<CatalogPage kind="series" />} />
-        <Route path="/cartoons" element={<CatalogPage kind="cartoons" />} />
-        <Route path="/anime" element={<CatalogPage kind="anime" />} />
+        <Route path="/trending" element={<CatalogPage />} />
+        <Route path="/movies" element={<Navigate to="/trending?kind=movies" replace />} />
+        <Route path="/series" element={<Navigate to="/trending?kind=series" replace />} />
+        <Route
+          path="/cartoons"
+          element={<Navigate to="/trending?kind=cartoons" replace />}
+        />
+        <Route path="/anime" element={<Navigate to="/trending?kind=anime" replace />} />
         <Route path="/calendar" element={<CalendarPage />} />
         <Route path="/tv" element={<TvPage />} />
         <Route path="/session/:id" element={<Top3Page />} />

@@ -20,7 +20,7 @@ from ..http import UpstreamError
 from ..models import SeriesFollow, Title
 from ..quality import meets_quality
 from ..utils import utcnow
-from .jellyfin import jellyfin
+from .jellyfin import jellyfin, library_item
 from .library import sync_title
 from .sonarr import sonarr
 from .tmdb import tmdb
@@ -46,7 +46,7 @@ def profile_id(quality: str) -> int:
 def _view(
     row: SeriesFollow,
     *,
-    library: dict[int, dict[str, Any]] | None = None,
+    library: dict[Any, dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
     if library is None:
         actual = library_quality(row.tmdb_id)
@@ -66,9 +66,9 @@ def _view(
 
 
 def _quality_from_library(
-    library: dict[int, dict[str, Any]], tmdb_id: int
+    library: dict[Any, dict[str, Any]], tmdb_id: int
 ) -> str | None:
-    item = library.get(int(tmdb_id)) or {}
+    item = library_item(library, tmdb_id, "tv") or {}
     return str(item.get("quality") or "") or None
 
 
@@ -607,7 +607,9 @@ def resume_point(tmdb_id: int) -> dict[str, Any] | None:
     просмотренную. По этому сезону страница и раскрывает аккордеон.
     """
     states = jellyfin().series_episodes(int(tmdb_id))
-    best: tuple[str, int, int, float] | None = None
+    # LastPlayedDate после POST UserData у Jellyfin может быть пустым,
+    # поэтому при равных датах выбираем более позднюю серию по номеру.
+    best: tuple[tuple[str, int, int], int, int, float] | None = None
     for key, state in states.items():
         try:
             season_text, episode_text = str(key).split(":")
@@ -618,8 +620,9 @@ def resume_point(tmdb_id: int) -> dict[str, Any] | None:
         if not 0 < progress < 1:
             continue
         last = str(state.get("last_played") or "")
-        if best is None or last > best[0]:
-            best = (last, season, episode, progress)
+        order = (last, season, episode)
+        if best is None or order > best[0]:
+            best = (order, season, episode, progress)
 
     if best is None:
         for key, state in states.items():
@@ -631,8 +634,9 @@ def resume_point(tmdb_id: int) -> dict[str, Any] | None:
             except (ValueError, AttributeError):
                 continue
             last = str(state.get("last_played") or "")
-            if best is None or last > best[0]:
-                best = (last, season, episode, 1.0)
+            order = (last, season, episode)
+            if best is None or order > best[0]:
+                best = (order, season, episode, 1.0)
 
     if best is None:
         return None
@@ -801,7 +805,7 @@ def list_follows(db: Session, user_id: str) -> list[dict[str, Any]]:
     # медиатеку читаем один раз на список: раньше каждая строка делала
     # отдельный поход за кэшем Jellyfin
     try:
-        library: dict[int, dict[str, Any]] | None = jellyfin().library()
+        library: dict[Any, dict[str, Any]] | None = jellyfin().library()
     except Exception:
         log.warning("jellyfin library lookup failed for follows", exc_info=True)
         library = {}

@@ -13,9 +13,11 @@ import { audioLabel } from "../audio";
 import {
   nativeItemPlaybackAvailable,
   openJellyfinCard,
+  playJellyfinStereoItem,
   playOrOpenJellyfin,
 } from "../nativePlayer";
 import { askPlaybackChoice } from "../playbackChoice";
+import { subscribePlayerReturn } from "../playerReturn";
 import type { SeasonOut } from "../types";
 import {
   applyRequest,
@@ -163,6 +165,8 @@ export default function TitlePage({ onDetailLoaded }: TitlePageProps = {}) {
   const [seasonBusy, setSeasonBusy] = useState<number | null>(null);
   const [confirmSeason, setConfirmSeason] = useState<number | null>(null);
   const [openSeason, setOpenSeason] = useState<number | null>(null);
+  const seasonEpisodesRef = useRef<Record<number, EpisodeOut[]>>({});
+  const openSeasonRef = useRef<number | null>(null);
   const seriesSubmitRef = useRef<(() => Promise<boolean>) | null>(null);
   const registerSeriesSubmit = useCallback(
     (submit: (() => Promise<boolean>) | null) => {
@@ -364,6 +368,14 @@ export default function TitlePage({ onDetailLoaded }: TitlePageProps = {}) {
     }
   }, [displayed?.title_id, activeRequestQuality, libraryQuality]);
 
+  useEffect(() => {
+    seasonEpisodesRef.current = seasonEpisodes;
+  }, [seasonEpisodes]);
+
+  useEffect(() => {
+    openSeasonRef.current = openSeason;
+  }, [openSeason]);
+
   const loadSeason = async (seasonNumber: number) => {
     if (seasonEpisodes[seasonNumber] || seasonLoading === seasonNumber) return;
     setSeasonLoading(seasonNumber);
@@ -376,6 +388,37 @@ export default function TitlePage({ onDetailLoaded }: TitlePageProps = {}) {
       setSeasonLoading(null);
     }
   };
+
+  // Возврат из плеера: перечитываем статусы серий, иначе кольца прогресса
+  // остаются прежними до перезагрузки страницы.
+  const refreshEpisodes = useCallback(async () => {
+    if (!detail || detail.media_type !== "tv") return;
+    const seasons = new Set<number>();
+    if (openSeasonRef.current != null) seasons.add(openSeasonRef.current);
+    for (const key of Object.keys(seasonEpisodesRef.current)) {
+      const seasonNumber = Number(key);
+      if (Number.isFinite(seasonNumber)) seasons.add(seasonNumber);
+    }
+    if (!seasons.size) return;
+    const id = detail.tmdb_id;
+    await Promise.all(
+      [...seasons].map(async (seasonNumber) => {
+        try {
+          const episodes = await api.season(id, seasonNumber, true);
+          setSeasonEpisodes((prev) => ({ ...prev, [seasonNumber]: episodes }));
+        } catch {
+          // тихо: обновимся при следующем возврате
+        }
+      }),
+    );
+  }, [detail?.tmdb_id, detail?.media_type]);
+
+  useEffect(() => {
+    if (detail?.media_type !== "tv") return;
+    return subscribePlayerReturn(() => {
+      void refreshEpisodes();
+    });
+  }, [detail?.media_type, detail?.tmdb_id, refreshEpisodes]);
 
   useEffect(() => {
     if (!detail || detail.media_type !== "tv" || !detail.seasons_detail?.length) return;
@@ -740,7 +783,9 @@ export default function TitlePage({ onDetailLoaded }: TitlePageProps = {}) {
           </p>
 
           {displayed.warning && <p className="notice">{displayed.warning}</p>}
-          <TitleDiagnostics tmdbId={Number(tmdbId)} mediaType={mediaType} />
+          {!inLibrary && (
+            <TitleDiagnostics tmdbId={Number(tmdbId)} mediaType={mediaType} />
+          )}
 
           {activeRequest && (
             <div className="request-progress title-progress">
@@ -883,6 +928,12 @@ export default function TitlePage({ onDetailLoaded }: TitlePageProps = {}) {
                       askPlaybackChoice(displayed.title, (choice) => {
                         if (choice === "jellyfin") {
                           openJellyfinCard(displayed.jellyfin_url as string);
+                          return;
+                        }
+                        if (choice === "cinepick-pcm") {
+                          playJellyfinStereoItem(
+                            displayed.jellyfin_item_id as string,
+                          );
                           return;
                         }
                         playOrOpenJellyfin(
@@ -1265,6 +1316,12 @@ export default function TitlePage({ onDetailLoaded }: TitlePageProps = {}) {
                                       (choice) => {
                                         if (choice === "jellyfin") {
                                           window.location.assign(episode.jellyfin_url as string);
+                                          return;
+                                        }
+                                        if (choice === "cinepick-pcm") {
+                                          playJellyfinStereoItem(
+                                            episode.item_id as string,
+                                          );
                                           return;
                                         }
                                         playOrOpenJellyfin(

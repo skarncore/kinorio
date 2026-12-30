@@ -175,17 +175,50 @@ class SonarrClient:
 
         return list(memoized("sonarr:series", 30, load))
 
-    def episodes(self, series_id: int) -> list[dict[str, Any]]:
+    def episodes(
+        self, series_id: int, *, include_files: bool = False
+    ) -> list[dict[str, Any]]:
         if self.mock or not self.enabled:
             return []
         base = self.settings.sonarr_url.rstrip("/")
+        params: dict[str, Any] = {"seriesId": int(series_id)}
+        if include_files:
+            params["includeEpisodeFile"] = "true"
         data = get_http().get_json(
             "sonarr",
             f"{base}/api/v3/episode",
-            params={"seriesId": int(series_id)},
+            params=params,
             headers=self._headers,
         )
         return data if isinstance(data, list) else []
+
+    def quality_profile(self, profile_id: int) -> dict[str, Any]:
+        """Профиль качества Sonarr целиком (allowed-качества и порядок)."""
+        if self.mock or not self.enabled:
+            return {}
+        base = self.settings.sonarr_url.rstrip("/")
+        data = get_http().get_json(
+            "sonarr",
+            f"{base}/api/v3/qualityprofile/{int(profile_id)}",
+            headers=self._headers,
+        )
+        return data if isinstance(data, dict) else {}
+
+    def remove_queue(self, record_id: int, *, blocklist: bool = True) -> None:
+        """Снять загрузку из очереди Sonarr (и из клиента) с блоклистом."""
+        if self.mock or not self.enabled:
+            return
+        base = self.settings.sonarr_url.rstrip("/")
+        get_http().request(
+            "sonarr",
+            "DELETE",
+            f"{base}/api/v3/queue/{int(record_id)}",
+            params={
+                "removeFromClient": "true",
+                "blocklist": str(bool(blocklist)).lower(),
+            },
+            headers=self._headers,
+        )
 
     def command(self, payload: dict[str, Any]) -> dict[str, Any]:
         base = self.settings.sonarr_url.rstrip("/")
@@ -197,6 +230,17 @@ class SonarrClient:
             headers=self._headers,
             retry=True,
         ).json()
+
+    def command_status(self, command_id: int) -> dict[str, Any]:
+        if self.mock or not self.enabled or not command_id:
+            return {}
+        base = self.settings.sonarr_url.rstrip("/")
+        data = get_http().get_json(
+            "sonarr",
+            f"{base}/api/v3/command/{int(command_id)}",
+            headers=self._headers,
+        )
+        return data if isinstance(data, dict) else {}
 
     def monitor_episodes(self, episode_ids: list[int], monitored: bool = True) -> None:
         base = self.settings.sonarr_url.rstrip("/")

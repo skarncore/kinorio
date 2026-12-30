@@ -103,6 +103,10 @@ def _movie(db: Session, tmdb_id: int, rows: list[WatchProgress]) -> dict[str, An
         (value for value in (watched_at, last_played) if value is not None),
         default=None,
     )
+    if last_activity is None:
+        # Старые записи, сохранённые через POST UserData, пришли из Jellyfin
+        # без LastPlayedDate: показываем время последней локальной фиксации.
+        last_activity = latest.updated_at
     return {
         "tmdb_id": int(tmdb_id),
         "media_type": "movie",
@@ -140,7 +144,7 @@ def _season(db: Session, tmdb_id: int, season: int, rows: list[WatchProgress]) -
     total = _season_total(tmdb_id, season, rows)
     def is_watched(row: WatchProgress) -> bool:
         ratio = _ratio(row.position_seconds, row.duration_seconds)
-        return (row.play_count or 0) > 0 or ratio >= WATCHED_RATIO
+        return bool(row.watched) or (row.play_count or 0) > 0 or ratio >= WATCHED_RATIO
 
     watched_rows = [row for row in rows if is_watched(row)]
     partial = 0.0
@@ -174,6 +178,9 @@ def _season(db: Session, tmdb_id: int, season: int, rows: list[WatchProgress]) -
         (value for value in (watched_at, last_played) if value is not None),
         default=None,
     )
+    if last_activity is None:
+        # см. _movie: у старых записей Jellyfin не отдал LastPlayedDate.
+        last_activity = latest.updated_at
     play_count = min((row.play_count or 1) for row in rows) if watched else 0
     return {
         "tmdb_id": int(tmdb_id),
@@ -221,10 +228,12 @@ def _aggregate(db: Session, rows: list[WatchProgress]) -> list[dict[str, Any]]:
         and (
             item["watched"]
             or item["play_count"] > 0
-            or (
-                item["progress"] >= MIN_PROGRESS_RATIO
-                and item["last_played_at"] is not None
-            )
+            # сезон, где уже есть просмотренные серии, показываем даже без даты
+            # (Jellyfin не всегда отдаёт LastPlayedDate у отмеченных серий)
+            or (item["episodes_watched"] or 0) > 0
+            # старые записи из нативного плеера пришли без LastPlayedDate,
+            # но с реальной позицией — дату им даём по локальной фиксации
+            or item["progress"] >= MIN_PROGRESS_RATIO
         )
     ]
     # Сначала записи с реальной датой (последняя активность), затем без даты:

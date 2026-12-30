@@ -7,6 +7,7 @@ import {
   openInsideApp,
   openJellyfinCard,
   playJellyfinItem,
+  playJellyfinStereoItem,
   playNative,
   playOrOpenJellyfin,
 } from "./nativePlayer";
@@ -39,8 +40,39 @@ describe("nativePlayer", () => {
   it("без playItem не открывает фильм Jellyfin", () => {
     expect(nativeItemPlaybackAvailable()).toBe(false);
     expect(playJellyfinItem({ itemId: "jf-1", title: "Фильм" })).toBe(false);
+    expect(playJellyfinStereoItem("jf-1")).toBe(false);
     // и не пытается ничего открыть, если запасной ссылки нет
     playOrOpenJellyfin("jf-1", "Фильм", null);
+  });
+
+  it("стерео PCM открывает схему с pcm=1", () => {
+    let href = "";
+    const scope = globalThis as unknown as {
+      window?: {
+        location: {
+          get href(): string;
+          set href(value: string);
+        };
+        CinePickNative?: { playJellyfin?: (...args: unknown[]) => boolean };
+      };
+    };
+    scope.window = {
+      location: {
+        get href() {
+          return href;
+        },
+        set href(value: string) {
+          href = value;
+        },
+      },
+      CinePickNative: { playJellyfin: () => true },
+    };
+    try {
+      expect(playJellyfinStereoItem("jf-1")).toBe(true);
+      expect(href).toBe("cinepick://play/jf-1?pcm=1");
+    } finally {
+      delete scope.window;
+    }
   });
 });
 

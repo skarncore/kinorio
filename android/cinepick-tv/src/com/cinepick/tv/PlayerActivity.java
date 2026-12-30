@@ -86,6 +86,12 @@ public class PlayerActivity extends Activity {
     public static final String EXTRA_FALLBACK_URL = "fallback_url";
     public static final String EXTRA_SEASON = "season";
     public static final String EXTRA_EPISODE = "episode";
+    /** true — всегда просить у сервера стерео AAC (HLS-транскод). */
+    public static final String EXTRA_PCM = "pcm";
+    /** Ключ качества HLS-транскода: 1080p8, 1080p5, 720p3. */
+    public static final String EXTRA_QUALITY = "quality";
+    /** PlaySessionId HLS-транскода Jellyfin — для остановки старой сессии. */
+    public static final String EXTRA_PLAY_SESSION = "play_session";
 
     private static final long PROGRESS_INTERVAL_MS = 10_000L;
     // сколько пикселей кадра прячем сверху: столько декодер добавляет подложки
@@ -117,6 +123,7 @@ public class PlayerActivity extends Activity {
     private IconButton subtitlesButton;
     private IconButton audioButton;
     private IconButton episodesButton;
+    private IconButton qualityButton;
     /** Текущий сезон и серия: строка под названием и выбор серий. */
     private TextView seasonView;
     private int currentSeason;
@@ -153,6 +160,10 @@ public class PlayerActivity extends Activity {
     // переподключаемся с текущей позиции, а не показываем ошибку сразу.
     private String streamUrl = "";
     private String streamMime = "";
+    private boolean forcePcm;
+    private volatile String quality = "";
+    /** Текущая HLS-сессия Jellyfin; пусто для прямого потока. */
+    private volatile String playSessionId = "";
     private int streamRetries;
     /** Пока true, в панели держится «Переподключение…», а не «Буферизация…». */
     private boolean reconnecting;
@@ -433,6 +444,15 @@ public class PlayerActivity extends Activity {
         fallbackUrl = getIntent().getStringExtra(EXTRA_FALLBACK_URL);
         if (fallbackUrl == null) {
             fallbackUrl = "";
+        }
+        forcePcm = getIntent().getBooleanExtra(EXTRA_PCM, false);
+        quality = getIntent().getStringExtra(EXTRA_QUALITY);
+        if (quality == null) {
+            quality = "";
+        }
+        playSessionId = getIntent().getStringExtra(EXTRA_PLAY_SESSION);
+        if (playSessionId == null) {
+            playSessionId = "";
         }
 
         TrackSelectionParameters audioParams = new TrackSelectionParameters.Builder(this)
@@ -865,6 +885,28 @@ public class PlayerActivity extends Activity {
         return FrameRatePolicy.nearestMode(fps, ids, rates);
     }
 
+    /**
+     * URL плана воспроизведения. Если бокс не умеет отдавать AC-3/E-AC-3
+     * битстримом, просим сервер транскодировать звук в стерео AAC (PCM),
+     * который обычный AudioTrack воспроизводит через HDMI/оптику.
+     */
+    static String planUrl(String origin, String itemId, android.content.Context context,
+                          boolean forcePcm) {
+        return planUrl(origin, itemId, context, forcePcm, null);
+    }
+
+    static String planUrl(String origin, String itemId, android.content.Context context,
+                          boolean forcePcm, String quality) {
+        AudioCapabilities caps = AudioCapabilities.getCapabilities(context);
+        boolean pcm = forcePcm || (!caps.supportsEncoding(C.ENCODING_AC3)
+                && !caps.supportsEncoding(C.ENCODING_E_AC3));
+        return origin + "/api/play/" + itemId + PlayScheme.planQuery(pcm, quality);
+    }
+
+    static String planUrl(String origin, String itemId, android.content.Context context) {
+        return planUrl(origin, itemId, context, false, null);
+    }
+
     /** Что железо умеет отдавать в битстриме: видно в logcat при старте. */
     private void logAudioCapabilities() {
         AudioCapabilities caps = AudioCapabilities.getCapabilities(this);
@@ -992,6 +1034,46 @@ public class PlayerActivity extends Activity {
                 }
             });
         }
+        addCloseMenuItem();
+        showMenuList();
+    }
+
+    /** Выбор качества текущего фильма или серии без выхода из плеера. */
+    private void showQualityMenu() {
+        if (trackMenu == null) {
+            return;
+        }
+        if (itemId.isEmpty()) {
+            toastLater("Выбор качества доступен для потока Jellyfin");
+            return;
+        }
+        setControlsVisible(false);
+        menuLabels.clear();
+        menuActions.clear();
+        menuDimmed.clear();
+        addQualityMenuItem("", "Оригинал");
+        addQualityMenuItem("1080p8", "1080p · 8 Мбит/с");
+        addQualityMenuItem("1080p5", "1080p · 5 Мбит/с");
+        addQualityMenuItem("720p3", "720p · 3 Мбит/с");
+        addCloseMenuItem();
+        showMenuList();
+    }
+
+    private void addQualityMenuItem(final String value, String label) {
+        if (value.equals(quality)) {
+            label = "• " + label;
+        }
+        menuLabels.add(label);
+        menuDimmed.add(false);
+        menuActions.add(new Runnable() {
+            @Override
+            public void run() {
+                switchQuality(value);
+            }
+        });
+    }
+
+    private void addCloseMenuItem() {
         menuLabels.add("Закрыть");
         menuDimmed.add(false);
         menuActions.add(new Runnable() {
@@ -1000,7 +1082,12 @@ public class PlayerActivity extends Activity {
                 hideTrackMenu();
             }
         });
+    }
 
+    private void showMenuList() {
+        if (trackMenu == null) {
+            return;
+        }
         trackMenu.setAdapter(new ArrayAdapter<String>(this,
                 android.R.layout.simple_list_item_1, menuLabels) {
             @Override
@@ -1017,6 +1104,28 @@ public class PlayerActivity extends Activity {
         });
         trackMenu.setVisibility(View.VISIBLE);
         trackMenu.requestFocus();
+    }
+
+    /** Перезапуск текущего потока с выбранным качеством с той же позиции. */
+    private void switchQuality(final String nextQuality) {
+        if (player == null || itemId.isEmpty() || nextQuality.equals(quality)) {
+            return;
+        }
+        final String previous = quality;
+        final String targetId = itemId;
+        final long position = Math.max(0L, player.getCurrentPosition());
+        quality = nextQuality;
+        Log.i(TAG, "quality switch -> " + quality + " at " + position);
+        Toast.makeText(this, "Качество: " + PlayScheme.qualityLabel(nextQuality),
+                Toast.LENGTH_SHORT).show();
+        new Thread(new Runnable() {
+            @Override
+            public void run() {
+                if (!playItem(targetId, position)) {
+                    quality = previous;
+                }
+            }
+        }, "cinepick-quality").start();
     }
 
     private void hideTrackMenu() {
@@ -1274,6 +1383,9 @@ public class PlayerActivity extends Activity {
         if (episodesButton != null) {
             episodesButton.setEnabled(currentSeason > 0 && !itemId.isEmpty());
         }
+        if (qualityButton != null) {
+            qualityButton.setEnabled(!itemId.isEmpty());
+        }
     }
 
     private void startProgress() {
@@ -1299,6 +1411,66 @@ public class PlayerActivity extends Activity {
                 sendProgress(position, played);
             }
         }, "cinepick-progress").start();
+    }
+
+    /** Остановить HLS-транскод Jellyfin (в фоне), если он ещё не остановлен. */
+    private void sendStop(final String targetItem, final String session) {
+        if (targetItem.isEmpty() || session.isEmpty()) {
+            return;
+        }
+        new Thread(new Runnable() {
+            @Override
+            public void run() {
+                sendStopRequest(targetItem, session);
+            }
+        }, "cinepick-stop").start();
+    }
+
+    private void sendStopRequest(String targetItem, String session) {
+        String server = getSharedPreferences(MainActivity.PREFS, MODE_PRIVATE)
+                .getString(MainActivity.KEY_URL, "");
+        String origin = MainActivity.originOf(server);
+        if (origin == null) {
+            return;
+        }
+        java.net.HttpURLConnection connection = null;
+        try {
+            java.net.URL url = new java.net.URL(origin + "/api/play/stop");
+            connection = (java.net.HttpURLConnection) url.openConnection();
+            connection.setConnectTimeout(5000);
+            connection.setReadTimeout(5000);
+            connection.setRequestMethod("POST");
+            connection.setDoOutput(true);
+            connection.setRequestProperty("Content-Type", "application/json");
+            String user = getSharedPreferences(MainActivity.PREFS, MODE_PRIVATE)
+                    .getString(MainActivity.KEY_USER, "");
+            String pass = getSharedPreferences(MainActivity.PREFS, MODE_PRIVATE)
+                    .getString(MainActivity.KEY_PASS, "");
+            if (!user.isEmpty() || !pass.isEmpty()) {
+                connection.setRequestProperty("Authorization", "Basic "
+                        + android.util.Base64.encodeToString(
+                                (user + ":" + pass).getBytes(
+                                        java.nio.charset.StandardCharsets.UTF_8),
+                                android.util.Base64.NO_WRAP));
+            }
+            org.json.JSONObject body = new org.json.JSONObject();
+            body.put("item_id", targetItem);
+            body.put("play_session_id", session);
+            java.io.OutputStream out = connection.getOutputStream();
+            out.write(body.toString().getBytes(
+                    java.nio.charset.StandardCharsets.UTF_8));
+            out.close();
+            int code = connection.getResponseCode();
+            if (code >= 400) {
+                Log.d(TAG, "stop HTTP " + code);
+            }
+        } catch (Exception exc) {
+            Log.d(TAG, "stop failed: " + exc);
+        } finally {
+            if (connection != null) {
+                connection.disconnect();
+            }
+        }
     }
 
     /** Пишем позицию в CinePick: он сохраняет её в Jellyfin UserData. */
@@ -1740,6 +1912,7 @@ public class PlayerActivity extends Activity {
         subtitlesButton = new IconButton(this, IconButton.SUBTITLES, dp(40));
         audioButton = new IconButton(this, IconButton.AUDIO, dp(40));
         episodesButton = new IconButton(this, IconButton.EPISODES, dp(40));
+        qualityButton = new IconButton(this, IconButton.QUALITY, dp(40));
 
         prevButton.setOnClickListener(new View.OnClickListener() {
             @Override
@@ -1777,10 +1950,17 @@ public class PlayerActivity extends Activity {
                 showSeasonsDialog();
             }
         });
+        qualityButton.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                showQualityMenu();
+            }
+        });
 
         int gap = dp(8);
         IconButton[] buttons = {
-            prevButton, playPauseButton, nextButton, subtitlesButton, audioButton, episodesButton
+            prevButton, playPauseButton, nextButton, subtitlesButton, audioButton,
+            episodesButton, qualityButton
         };
         for (IconButton button : buttons) {
             LinearLayout.LayoutParams params =
@@ -1791,6 +1971,7 @@ public class PlayerActivity extends Activity {
         prevButton.setEnabled(false);
         nextButton.setEnabled(false);
         episodesButton.setEnabled(false);
+        qualityButton.setEnabled(false);
         return row;
     }
 
@@ -1890,7 +2071,8 @@ public class PlayerActivity extends Activity {
 
     private boolean isButtonFocused() {
         IconButton[] buttons = {
-            prevButton, playPauseButton, nextButton, subtitlesButton, audioButton, episodesButton
+            prevButton, playPauseButton, nextButton, subtitlesButton, audioButton,
+            episodesButton, qualityButton
         };
         for (IconButton button : buttons) {
             if (button != null && button.isFocused()) {
@@ -1987,23 +2169,45 @@ public class PlayerActivity extends Activity {
 
     /** План другой серии: адрес, mime, позиция — и запускаем её на этом же экране. */
     private void playItem(final String targetId) {
+        playItem(targetId, -1L);
+    }
+
+    /**
+     * План серии или переключение качества. startOverrideMs >= 0 — продолжить
+     * с этой позиции (смена качества), иначе берём позицию из Jellyfin.
+     */
+    private boolean playItem(final String targetId, final long startOverrideMs) {
         final String origin = serverOrigin();
         if (origin == null) {
-            return;
+            return false;
         }
-        org.json.JSONObject plan = getJson(origin + "/api/play/" + targetId);
+        org.json.JSONObject plan = getJson(
+                planUrl(origin, targetId, this, forcePcm, quality));
         if (plan == null) {
-            toastLater("Не удалось открыть серию");
-            return;
+            toastLater(startOverrideMs >= 0
+                    ? "Не удалось переключить качество"
+                    : "Не удалось открыть серию");
+            return false;
         }
         final String playableId = plan.optString("item_id", targetId);
         final String url = origin + plan.optString("url", "");
         final String mime = plan.optString("mime", "");
-        final long position = plan.optLong("position_ms", 0L);
+        final long position = startOverrideMs >= 0
+                ? startOverrideMs
+                : plan.optLong("position_ms", 0L);
         final String fallback = plan.optString("fallback_url", "");
         final String title = plan.optString("title", "");
         final int season = plan.optInt("season", 0);
         final int episode = plan.optInt("episode", 0);
+        final String nextSession = plan.optString("play_session_id", "");
+        // Новый план получен — старый HLS-транскод больше не нужен: гасим его,
+        // чтобы ffmpeg не писал сегменты до таймаута бездействия.
+        final String previousItem = itemId;
+        final String previousSession = playSessionId;
+        if (!previousSession.isEmpty()) {
+            playSessionId = "";
+            sendStop(previousItem, previousSession);
+        }
         runOnUiThread(new Runnable() {
             @Override
             public void run() {
@@ -2011,6 +2215,7 @@ public class PlayerActivity extends Activity {
                     return;
                 }
                 itemId = playableId;
+                playSessionId = nextSession;
                 fallbackUrl = fallback;
                 currentTitle = title;
                 currentSeason = season;
@@ -2038,6 +2243,7 @@ public class PlayerActivity extends Activity {
                 loadAdjacent();
             }
         });
+        return true;
     }
 
     private void toastLater(final String text) {
@@ -2191,6 +2397,10 @@ public class PlayerActivity extends Activity {
     protected void onStop() {
         stopProgress();
         postProgress(false);
+        final String stopItem = itemId;
+        final String stopSession = playSessionId;
+        playSessionId = "";
+        sendStop(stopItem, stopSession);
         resetFrameRate();
         uiHandler.removeCallbacks(uiTick);
         uiHandler.removeCallbacks(hideControls);

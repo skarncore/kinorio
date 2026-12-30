@@ -112,6 +112,15 @@ RU_STUDIOS: tuple[tuple[str, str], ...] = (
     ("SC Produb", "SC Produb"),
     ("Flarrow Films", "Flarrow Films"),
     ("GoLTFilm", "GoLTFilm"),
+    ("ColdFilm", "ColdFilm"),
+    ("ViruseProject", "ViruseProject"),
+    ("BaibaKo", "BaibaKo"),
+    ("Selena International", "Selena International"),
+    ("Амедиа", "Амедиа"),
+    ("СВ-Дубль", "СВ-Дубль"),
+    ("IdeaFilm", "IdeaFilm"),
+    ("SHIZA Project", "SHIZA Project"),
+    ("AnimeVost", "AnimeVost"),
 )
 
 
@@ -217,6 +226,11 @@ def _quality_allowed(name: str, resolutions: set[str], sources: set[str]) -> boo
     resolution = _resolution(name)
     source = _source(name)
     if resolution is None or source is None:
+        return False
+    # HDTV-2160p — ТВ-вещание/апскейл, а не полноценный 4K: в порядке Radarr
+    # он выше Bluray-1080p, поэтому «улучшал» проверенный 1080p до
+    # 8-гигабайтного HDTV. Источник HDTV остаётся доступен для 720p/1080p.
+    if resolution == "4k" and source == "hdtv":
         return False
     return resolution in resolutions and source in sources
 

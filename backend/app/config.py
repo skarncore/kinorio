@@ -140,7 +140,8 @@ class Settings(BaseSettings):
         "Gremlin Creative,Pluto Studio,Lucky Production,Flame,GHD,"
         "NewStudio,AlexFilm,AniLibria,AniDUB,AniStar,Kansai,StudioBand,"
         "CineLab,Focus Studio,Сербин,MovieDalen,Movie Dubbing,SC Produb,"
-        "Flarrow Films,GoLTFilm"
+        "Flarrow Films,GoLTFilm,ColdFilm,ViruseProject,BaibaKo,"
+        "Selena International,Амедиа,СВ-Дубль,IdeaFilm,SHIZA Project,AnimeVost"
     )
     # включённые типы озвучки: dub,mvo,dvo,avo
     download_ru_types: str = "dub,mvo,dvo,avo"

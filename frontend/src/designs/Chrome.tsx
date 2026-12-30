@@ -6,10 +6,7 @@ import { useDesign } from "./DesignProvider";
 
 const NAV = [
   { to: "/", label: "Главная", end: true },
-  { to: "/movies", label: "Фильмы" },
-  { to: "/series", label: "Сериалы" },
-  { to: "/cartoons", label: "Мультфильмы" },
-  { to: "/anime", label: "Аниме" },
+  { to: "/trending", label: "Сейчас смотрят" },
   { to: "/library", label: "Медиатека" },
   { to: "/calendar", label: "Календарь" },
   { to: "/tv", label: "ТВ" },
@@ -32,7 +29,7 @@ export function CinematicChrome({ children }: { children: ReactNode }) {
           KINORIO
         </Link>
         <nav className="dc-cine-nav">
-          {NAV.slice(0, 6).map((item) => (
+          {NAV.slice(0, 3).map((item) => (
             <NavLink key={item.to} to={item.to} end={item.end}>
               {item.label}
             </NavLink>
@@ -56,7 +53,7 @@ export function GlassChrome({ children }: { children: ReactNode }) {
           <span>Kinorio</span>
         </Link>
         <nav className="dc-glass-nav">
-          {NAV.slice(0, 6).map((item) => (
+          {NAV.slice(0, 3).map((item) => (
             <NavLink key={item.to} to={item.to} end={item.end}>
               <span className="dc-glass-dot" aria-hidden />
               {item.label}
@@ -92,7 +89,7 @@ export function BoldChrome({ children }: { children: ReactNode }) {
           KIN<span>/</span>ORIO
         </Link>
         <nav className="dc-bold-nav">
-          {NAV.slice(0, 6).map((item) => (
+          {NAV.slice(0, 3).map((item) => (
             <NavLink key={item.to} to={item.to} end={item.end}>
               {item.label}
             </NavLink>
@@ -114,7 +111,7 @@ export function MinimalChrome({ children }: { children: ReactNode }) {
           Kinorio
         </Link>
         <nav className="dc-min-nav">
-          {NAV.slice(0, 6).map((item) => (
+          {NAV.slice(0, 3).map((item) => (
             <NavLink key={item.to} to={item.to} end={item.end}>
               {item.label}
             </NavLink>

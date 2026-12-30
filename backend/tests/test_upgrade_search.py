@@ -34,7 +34,7 @@ class FakeRadarr:
     def search_releases(self, _movie_id: int) -> list[dict]:
         return list(self.releases)
 
-    def grab_release(self, guid: str, _indexer_id: int) -> None:
+    def grab_release(self, guid: str, _indexer_id: int, _movie_id: int = 0) -> None:
         self.grabbed.append(guid)
 
     def search_movie(self, movie_id: int) -> None:

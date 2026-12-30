@@ -30,7 +30,7 @@ from ..models import MediaRequest, SeriesFollow, Title
 from ..quality import meets_quality
 from . import auto_search
 from .auto_search import quality_min_resolution
-from .jellyfin import jellyfin
+from .jellyfin import jellyfin, library_item
 from .radarr import radarr
 from .sonarr import sonarr
 
@@ -118,7 +118,7 @@ def _series_targets() -> list[dict[str, Any]]:
         ) -> None:
             if not sonarr_id or sonarr_id in targets:
                 return
-            info = library.get(int(tmdb_id)) or {}
+            info = library_item(library, int(tmdb_id), "tv") or {}
             actual = str(info.get("quality") or "")
             if not actual or meets_quality(quality, actual):
                 return

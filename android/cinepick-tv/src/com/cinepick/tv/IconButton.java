@@ -22,6 +22,7 @@ final class IconButton extends View {
     static final int SUBTITLES = 5;
     static final int AUDIO = 6;
     static final int EPISODES = 7;
+    static final int QUALITY = 8;
 
     private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Path path = new Path();
@@ -149,6 +150,23 @@ final class IconButton extends View {
                         canvas.drawRoundRect(rect, lineHeight / 2f, lineHeight / 2f, paint);
                     }
                 }
+                break;
+            case QUALITY:
+                // рамка с «HD» — выбор качества потока
+                paint.setStyle(Paint.Style.STROKE);
+                paint.setStrokeWidth(s * 0.18f);
+                rect.set(cx - s * 1.55f, cy - s * 0.95f,
+                        cx + s * 1.55f, cy + s * 0.95f);
+                canvas.drawRoundRect(rect, s * 0.35f, s * 0.35f, paint);
+                paint.setStyle(Paint.Style.FILL);
+                paint.setTextAlign(Paint.Align.CENTER);
+                paint.setTextSize(s * 1.05f);
+                paint.setFakeBoldText(true);
+                Paint.FontMetrics metrics = paint.getFontMetrics();
+                float baseline = cy - (metrics.ascent + metrics.descent) / 2f;
+                canvas.drawText("HD", cx, baseline, paint);
+                paint.setFakeBoldText(false);
+                paint.setTextAlign(Paint.Align.LEFT);
                 break;
             case PLAY:
             default:

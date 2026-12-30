@@ -136,3 +136,14 @@ def test_ensure_named_format_is_cached(monkeypatch):
 
     assert first == second == {"id": 42, "name": "Test CF"}
     assert calls == [("post", "Test CF", "(?i)test")]
+
+
+def test_hdtv_2160p_never_allowed_in_4k_profiles():
+    resolutions = {"4k", "1080p"}
+    sources = {"web-dl", "webrip", "hdtv", "bdrip"}
+    # HDTV-2160p (ТВ-вещание/апскейл) не должен считаться апгрейдом
+    assert not arr_profiles._quality_allowed("HDTV-2160p", resolutions, sources)
+    # 1080p HDTV остаётся запасным, настоящие 4K — WEBDL/Bluray
+    assert arr_profiles._quality_allowed("HDTV-1080p", resolutions, sources)
+    assert arr_profiles._quality_allowed("WEBDL-2160p", resolutions, sources)
+    assert arr_profiles._quality_allowed("Bluray-2160p", resolutions, sources)

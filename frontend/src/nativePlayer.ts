@@ -93,6 +93,21 @@ export function playJellyfinItem(request: JellyfinPlayback): boolean {
 }
 
 /**
+ * Запуск через серверный поток Jellyfin в стерео PCM: нативный плеер
+ * просит план с `pcm=1`, backend отдаёт HLS-транскод со звуком AAC 2.0.
+ * Нужен боксам/усилителям без Dolby Digital (D-071, 1.38.34).
+ */
+export function playJellyfinStereoItem(itemId: string): boolean {
+  if (typeof bridge()?.playJellyfin !== "function") return false;
+  try {
+    window.location.href = `cinepick://play/${encodeURIComponent(itemId)}?pcm=1`;
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/**
  * Абсолютный адрес. Jellyfin отдаётся прокси-путём `/jellyfin/…` того же
  * origin, а нативной стороне (и WebView) нужен полный адрес.
  */

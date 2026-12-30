@@ -44,6 +44,59 @@ def test_downloads_endpoint_returns_list(client):
     assert response.headers["cache-control"] == "private, max-age=5"
 
 
+def test_backfill_ignores_concurrent_insert(monkeypatch):
+    """Две вкладки одновременно досыпают историю — 500 быть не должно."""
+    from sqlalchemy.exc import IntegrityError
+
+    from app.services import downloads
+
+    class Result:
+        def all(self):
+            return []
+
+    class FakeSession:
+        def __init__(self):
+            self.rows = []
+            self.rolled_back = False
+
+        def scalars(self, _query):
+            return Result()
+
+        def add_all(self, rows):
+            self.rows = list(rows)
+
+        def commit(self):
+            raise IntegrityError("INSERT", {}, Exception("duplicate key"))
+
+        def rollback(self):
+            self.rolled_back = True
+
+    class FakeRadarr:
+        def imported_history(self):
+            return [
+                {
+                    "id": 1035,
+                    "date": "2026-12-25T10:00:00Z",
+                    "sourceTitle": "Movie.2026.1080p",
+                    "movie": {"tmdbId": 42, "title": "Movie"},
+                    "data": {"downloadClient": "qBittorrent", "size": 100},
+                }
+            ]
+
+    class FakeSonarr:
+        def imported_history(self):
+            return []
+
+    monkeypatch.setattr(downloads, "radarr", lambda: FakeRadarr())
+    monkeypatch.setattr(downloads, "sonarr", lambda: FakeSonarr())
+
+    session = FakeSession()
+    downloads.backfill(session)  # type: ignore[arg-type]
+
+    assert len(session.rows) == 1
+    assert session.rolled_back is True
+
+
 def test_download_controls_are_unavailable_in_mock(client):
     assert client.post("/api/downloads/abc/stop").status_code == 503
     assert client.post("/api/downloads/abc/start").status_code == 503

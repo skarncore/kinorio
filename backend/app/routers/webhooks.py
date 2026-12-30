@@ -133,9 +133,9 @@ def arr_webhook(payload: dict, db: Session = Depends(get_db)) -> dict:
             indexer=indexer,
         )
         if event_type in IMPORT_EVENTS:
-            diagnostics.resolve_title(
-                db, title.tmdb_id, title.media_type, stage="import"
-            )
+            # Файл импортирован — старые ошибки поиска и импорта больше не
+            # актуальны, иначе на странице тайтла висит «Почему не скачалось?».
+            diagnostics.resolve_title(db, title.tmdb_id, title.media_type)
     except Exception:
         pass
 

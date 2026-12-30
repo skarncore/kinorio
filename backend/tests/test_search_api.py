@@ -668,3 +668,30 @@ def test_season_uses_sonarr_split_when_numbering_differs(client, monkeypatch):
     assert len(second) == 13
     assert all(item["in_library"] is True for item in second)
     assert second[0]["name"] == "Курс 2, серия 1"
+
+
+def test_season_fresh_param_refreshes_jellyfin_state(client, monkeypatch):
+    """Возврат из плеера передаёт fresh=1: кэш серий на 30 с не мешает."""
+    from app.routers import search as search_router
+
+    calls: list[tuple[int, bool]] = []
+
+    class FakeTMDb:
+        def season(self, tmdb_id, season_number):
+            return []
+
+    class FakeJellyfin:
+        def series_episodes(self, tmdb_id, **kwargs):
+            calls.append((tmdb_id, bool(kwargs.get("fresh"))))
+            return {}
+
+        def library(self):
+            return {}
+
+    monkeypatch.setattr(search_router, "tmdb", lambda: FakeTMDb())
+    monkeypatch.setattr(search_router, "jellyfin", lambda: FakeJellyfin())
+    monkeypatch.setattr(search_router.series, "sonarr_episodes", lambda db, tmdb_id: [])
+
+    assert client.get("/api/titles/424242/season/1").status_code == 200
+    assert client.get("/api/titles/424242/season/1?fresh=1").status_code == 200
+    assert calls == [(424242, False), (424242, True)]

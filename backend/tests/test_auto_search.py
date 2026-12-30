@@ -24,6 +24,7 @@ class FakeRadarr:
         self.queue_records = list(queue or [])
         self.searched: list[int] = []
         self.grabbed: list[tuple[str, int]] = []
+        self.grab_movies: list[int] = []
         self.monitored: list[tuple[list[int], bool]] = []
 
     def movie_info(self, _tmdb_id: int) -> dict | None:
@@ -40,8 +41,9 @@ class FakeRadarr:
     def search_releases(self, movie_id: int) -> list[dict]:
         return list(self.releases)
 
-    def grab_release(self, guid: str, indexer_id: int) -> None:
+    def grab_release(self, guid: str, indexer_id: int, movie_id: int = 0) -> None:
         self.grabbed.append((guid, indexer_id))
+        self.grab_movies.append(movie_id)
 
     def set_monitored(self, movie_ids: list[int], monitored: bool = True) -> None:
         self.monitored.append((list(movie_ids), monitored))
@@ -624,6 +626,122 @@ def test_pick_release_accepts_russian_original_without_marker():
     assert pick is not None and pick["qualityWeight"] == 60
 
 
+def test_pick_release_accepts_unknown_movie_for_russian_original():
+    """«Битва моторов (Илья Маланин)»: Radarr не сопоставил, но фильм наш."""
+    from app.services.auto_search import pick_release
+
+    release = {
+        "title": (
+            "Битва моторов (Илья Маланин) [2026, Россия, приключения, драма, "
+            "WEB-DL 2160p, SDR] Original Rus"
+        ),
+        "guid": "tracker-6950116",
+        "indexerId": 19,
+        "rejected": True,
+        "rejections": ["Unknown Movie. Unable to match to correct movie using release title."],
+        "downloadAllowed": False,
+        "seeders": 898,
+        "size": 16 * GIB,
+        "customFormatScore": 0,
+        "qualityWeight": 2101,
+        "quality": {"quality": {"resolution": 2160}},
+    }
+    kwargs = {
+        "fallback_allowed": False,
+        "min_resolution": 2160,
+        "year": 2026,
+        "names": ("Битва моторов", "Битва моторов"),
+    }
+    # иностранный фильм (require_russian=True) Unknown Movie не обходит
+    assert pick_release([release], **kwargs) is None
+    pick = pick_release([release], require_russian=False, **kwargs)
+    assert pick is not None and pick["guid"] == "tracker-6950116"
+
+
+def test_pick_release_unknown_movie_requires_match_and_no_other_rejections():
+    from app.services.auto_search import pick_release
+
+    base = {
+        "guid": "x",
+        "indexerId": 1,
+        "rejected": True,
+        "rejections": ["Unknown Movie. Unable to match to correct movie using release title."],
+        "downloadAllowed": False,
+        "seeders": 100,
+        "size": 16 * GIB,
+        "customFormatScore": 0,
+        "qualityWeight": 2101,
+        "quality": {"quality": {"resolution": 2160}},
+    }
+    kwargs = {
+        "fallback_allowed": False,
+        "require_russian": False,
+        "min_resolution": 2160,
+        "year": 2026,
+        "names": ("Битва моторов", "Битва моторов"),
+    }
+    no_title = {**base, "title": "WEB-DL (2026) [2160p]"}
+    wrong_year = {**base, "title": "Битва моторов (2024) [2160p]"}
+    other_rejection = {
+        **base,
+        "title": "Битва моторов (2026) [2160p]",
+        "rejections": base["rejections"] + ["Remux-2160p is not wanted in profile"],
+    }
+    for release in (no_title, wrong_year, other_rejection):
+        assert pick_release([release], **kwargs) is None
+
+
+def test_movie_grabs_unknown_movie_for_russian_original(db, monkeypatch):
+    from app.services import auto_search
+
+    title, _request = _seed(db)
+    title.original_language = "ru"
+    db.add(title)
+    db.commit()
+
+    radarr = FakeRadarr()
+    radarr.releases = [
+        {
+            "guid": "tracker-1",
+            "indexerId": 19,
+            "rejected": True,
+            "rejections": [
+                "Unknown Movie. Unable to match to correct movie using release title."
+            ],
+            "downloadAllowed": False,
+            "seeders": 100,
+            "size": 16 * GIB,
+            "customFormatScore": 0,
+            "qualityWeight": 1701,
+            "quality": {"quality": {"resolution": 1080}},
+            "title": (
+                "Властелин колец: Братство кольца (Питер Джексон) "
+                "[2001, WEB-DL 1080p]"
+            ),
+        }
+    ]
+    monkeypatch.setattr(auto_search, "get_settings", lambda: FakeSettings())
+    monkeypatch.setattr(auto_search, "radarr", lambda: radarr)
+    monkeypatch.setattr(auto_search, "INLINE_GRAB", True)
+
+    started = auto_search.consider(
+        media_type="movie",
+        tmdb_id=120,
+        release_title="Властелин колец Братство кольца 2001 WEB-DL 1080p",
+        releases=[
+            {
+                "title": "Властелин колец Братство кольца 2001 WEB-DL 1080p",
+                "audio_language": "ru",
+                "seeders": 100,
+            }
+        ],
+    )
+
+    assert started is True
+    assert radarr.grabbed == [("tracker-1", 19)]
+    assert radarr.grab_movies == [7]
+
+
 def test_movie_grabs_russian_original_without_marker(db, monkeypatch):
     from app.services import auto_search
 
@@ -866,7 +984,9 @@ def test_grab_falls_back_to_next_release_on_duplicate():
                 },
             ]
 
-        def grab_release(self, guid: str, _indexer_id: int) -> None:
+        def grab_release(
+            self, guid: str, _indexer_id: int, _movie_id: int = 0
+        ) -> None:
             if guid == "dup":
                 raise RuntimeError("409 conflict")
             self.grabbed.append(guid)

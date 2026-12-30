@@ -175,7 +175,7 @@ def warm_library(pause: float = 0.5) -> int:
     между карточками пауза, а уже собранные пропускаются. Возвращает число
     собранных карточек.
     """
-    from .jellyfin import jellyfin
+    from .jellyfin import iter_library, jellyfin
 
     try:
         snapshot = jellyfin().library()
@@ -184,8 +184,7 @@ def warm_library(pause: float = 0.5) -> int:
         return 0
 
     built = 0
-    for tmdb_id, info in snapshot.items():
-        media_type = "tv" if str(info.get("type")) == "Series" else "movie"
+    for tmdb_id, media_type, _info in iter_library(snapshot):
         if isinstance(cache.get(_key("title", int(tmdb_id), media_type, "1080p_ru")), dict):
             continue
         if isinstance(
@@ -264,11 +263,22 @@ LIBRARY_FIELDS = frozenset(
 )
 
 
-def _library_snapshot() -> dict[int, Any]:
-    for kind in ("library", "library-last"):
+def _library_snapshot() -> dict[Any, Any]:
+    from .jellyfin import (
+        LIBRARY_CACHE_KIND,
+        LIBRARY_STALE_CACHE_KIND,
+        decode_library,
+    )
+
+    for kind in (
+        LIBRARY_CACHE_KIND,
+        LIBRARY_STALE_CACHE_KIND,
+        "library",
+        "library-last",
+    ):
         snapshot = cache.get(make_key("jellyfin", kind))
         if isinstance(snapshot, dict):
-            return {int(key): value for key, value in snapshot.items()}
+            return decode_library(snapshot)
     return {}
 
 

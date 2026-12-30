@@ -2,6 +2,7 @@ import React, { useEffect, useState } from "react";
 import ReactDOM from "react-dom/client";
 import { BrowserRouter } from "react-router-dom";
 import App from "./App";
+import { installChunkReload } from "./chunkReload";
 import { api } from "./api";
 import { ConfigProvider } from "./config";
 import SetupPage from "./pages/SetupPage";
@@ -13,6 +14,7 @@ import "./designs/designs.css";
 // В webOS-оболочке страница открыта во фрейме: ставим мост до isTv,
 // чтобы интерфейс сразу включил ТВ-режим и кнопки «Включить».
 installWebosBridge();
+installChunkReload();
 
 // На ТВ интерфейс крупный (24px корень), на десктопе — плотнее (zoom 2/3).
 // Мост CinePickNative есть только в WebView приложения для ТВ.

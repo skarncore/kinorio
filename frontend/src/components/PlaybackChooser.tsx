@@ -74,6 +74,15 @@ export default function PlaybackChooser() {
             <span className="muted">свой плеер · 5.1 AC-3</span>
           </button>
 
+          <button
+            className="playback-option"
+            onClick={choose("cinepick-pcm")}
+          >
+            <img src="/logo.png" alt="" className="playback-logo" />
+            <strong>CinePick</strong>
+            <span className="muted">свой плеер · стерео PCM</span>
+          </button>
+
           <button className="playback-option" onClick={choose("jellyfin")}>
             <span className="playback-logo playback-logo-jellyfin" aria-hidden="true">
               <svg viewBox="0 0 64 64" role="img" focusable="false">

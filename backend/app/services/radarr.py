@@ -433,16 +433,27 @@ class RadarrClient:
             retry=True,
         )
 
-    def grab_release(self, guid: str, indexer_id: int) -> None:
-        """Схватить конкретный релиз из выдачи (как Manual Grab в UI)."""
+    def grab_release(self, guid: str, indexer_id: int, movie_id: int = 0) -> None:
+        """Схватить конкретный релиз из выдачи (как Manual Grab в UI).
+
+        movieId обязателен для релизов, которые Radarr не сопоставил сам
+        (Unknown Movie): без него он отвечает 404 «Unable to find matching
+        movie, will need to be manually provided».
+        """
         if self.mock or not self.enabled or not guid:
             return
         base = self.settings.radarr_url.rstrip("/")
+        payload: dict[str, Any] = {
+            "guid": guid,
+            "indexerId": int(indexer_id or 0),
+        }
+        if movie_id:
+            payload["movieId"] = int(movie_id)
         get_http().request(
             "radarr",
             "POST",
             f"{base}/api/v3/release",
-            json={"guid": guid, "indexerId": int(indexer_id or 0)},
+            json=payload,
             headers=self._headers,
             retry=True,
         )

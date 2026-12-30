@@ -1,11 +1,27 @@
 from __future__ import annotations
 
 from app.db import SessionLocal
-from app.models import IndexerEvent
+from app.models import IndexerEvent, MediaRequest, Title
 from app.services import diagnostics
 
 
+def _title_with_request(tmdb_id: int, media_type: str, status: str) -> None:
+    with SessionLocal() as db:
+        title = Title(tmdb_id=tmdb_id, media_type=media_type, title=f"Demo {tmdb_id}")
+        db.add(title)
+        db.flush()
+        db.add(
+            MediaRequest(
+                title_id=title.id,
+                target="radarr" if media_type == "movie" else "sonarr",
+                status=status,
+            )
+        )
+        db.commit()
+
+
 def test_event_upsert_and_resolve():
+    _title_with_request(42, "movie", "searching")
     with SessionLocal() as db:
         diagnostics.record_release_outcome(
             db,
@@ -38,6 +54,32 @@ def test_event_upsert_and_resolve():
         assert db.query(IndexerEvent).one().resolved_at is not None
 
 
+def test_available_status_resolves_all_title_diagnostics():
+    from app.models import MediaRequest, Title
+    from app.services import requests as requests_service
+
+    with SessionLocal() as db:
+        title = Title(tmdb_id=42, media_type="movie", title="Demo")
+        db.add(title)
+        db.flush()
+        request = MediaRequest(title_id=title.id, target="radarr", status="searching")
+        db.add(request)
+        db.commit()
+        db.refresh(request)
+        diagnostics.record_event(
+            db,
+            tmdb_id=42,
+            media_type="movie",
+            title_name="Demo",
+            stage="search",
+            reason_code="no_results",
+            message="empty",
+        )
+        requests_service.apply_status(db, request, "available", refresh_library=False)
+    with SessionLocal() as db:
+        assert db.query(IndexerEvent).one().resolved_at is not None
+
+
 def test_recommendation_is_specific():
     rec = diagnostics.recommend("quality_mismatch", "movie")
     assert "качеств" in rec["title"].lower()
@@ -46,6 +88,7 @@ def test_recommendation_is_specific():
 
 
 def test_diagnostics_api_and_title_endpoint(client):
+    _title_with_request(42, "movie", "failed")
     with SessionLocal() as db:
         diagnostics.record_event(
             db,
@@ -71,6 +114,49 @@ def test_diagnostics_api_and_title_endpoint(client):
     resolved = client.patch(f"/api/settings/indexers/diagnostics/{event_id}/resolve")
     assert resolved.status_code == 200
     assert client.get("/api/settings/indexers/diagnostics").json()["events"] == []
+
+
+def test_diagnostics_hidden_without_request_or_when_downloaded(client):
+    for tmdb_id in (71, 72):
+        _title_with_request(tmdb_id, "movie", "available")
+    with SessionLocal() as db:
+        # 70 — заявки нет вовсе, 71 — заявка уже available, 72 — отменена
+        for tmdb_id in (70, 71, 72):
+            diagnostics.record_event(
+                db,
+                tmdb_id=tmdb_id,
+                media_type="movie",
+                title_name=f"Demo {tmdb_id}",
+                stage="search",
+                reason_code="no_results",
+                message="empty",
+            )
+        db.query(MediaRequest).filter_by(title_id=db.query(Title).filter_by(tmdb_id=72).one().id).update(
+            {"status": "cancelled"}
+        )
+        db.commit()
+
+    assert client.get("/api/settings/indexers/diagnostics").json()["events"] == []
+    for tmdb_id in (70, 71, 72):
+        response = client.get(f"/api/titles/{tmdb_id}/diagnostics?media_type=movie")
+        assert response.status_code == 200
+        assert response.json()["events"] == []
+
+
+def test_preflight_failure_not_recorded_without_request():
+    with SessionLocal() as db:
+        diagnostics.record_release_outcome(
+            db,
+            tmdb_id=73,
+            media_type="movie",
+            title_name="Demo",
+            state="no_release",
+            warning="нет русской озвучки",
+            profile="1080p_ru",
+            indexer=None,
+            release_count=0,
+        )
+        assert db.query(IndexerEvent).filter_by(tmdb_id=73).count() == 0
 
 
 def test_webhook_download_failure_is_recorded():
@@ -181,6 +267,7 @@ def test_preflight_keeps_dropped_releases_and_indexers():
 def test_api_shows_indexer_specific_profile(monkeypatch, client):
     proxy = _proxy(profile="movie_title", prowlarr_name="Demo Indexer")
     monkeypatch.setattr(diagnostics, "_configured_indexers", lambda: [proxy])
+    _title_with_request(44, "movie", "searching")
     with SessionLocal() as db:
         diagnostics.record_release_outcome(
             db,

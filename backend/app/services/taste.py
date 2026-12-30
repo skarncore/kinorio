@@ -12,7 +12,7 @@ from ..cache import make_key
 from ..models import Rating, WatchProgress
 from .base import cached_call, poster_url, poster_url_small
 from .genres import names as genre_names
-from .jellyfin import jellyfin, library_item
+from .jellyfin import iter_library, jellyfin, library_item
 from .tmdb import release_status_for, tmdb
 
 HIGH = 8
@@ -139,8 +139,8 @@ def _excluded(db: Session, library: dict[int, dict]) -> set[tuple[int, str]]:
         for row in db.scalars(select(WatchProgress)).all()
     }
     in_library = {
-        (int(tmdb_id), "tv" if info.get("type") == "Series" else "movie")
-        for tmdb_id, info in (library or {}).items()
+        (int(tmdb_id), media_type)
+        for tmdb_id, media_type, _info in iter_library(library)
     }
     return rated | watched | in_library
 

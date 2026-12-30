@@ -2,7 +2,7 @@
   "name": "cinepick-frontend",
   "private": true,
   "license": "AGPL-3.0-only",
-  "version": "1.38.5",
+  "version": "1.38.41",
   "type": "module",
   "scripts": {
     "dev": "vite",

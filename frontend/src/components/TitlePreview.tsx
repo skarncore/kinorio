@@ -1,4 +1,8 @@
 import { useEffect, useRef, useState } from "react";
+import {
+  backgroundMediaPaused,
+  subscribeBackgroundMedia,
+} from "../backgroundMedia";
 
 interface Props {
   src: string;
@@ -45,6 +49,10 @@ export default function TitlePreview({ src, title }: Props) {
   const [shouldLoad, setShouldLoad] = useState(false);
   const [playing, setPlaying] = useState(false);
   const [failed, setFailed] = useState(false);
+  const [suspended, setSuspended] = useState(backgroundMediaPaused);
+
+  // Пока открыто окно трейлера, фоновый клип молчит и не тратит декодер.
+  useEffect(() => subscribeBackgroundMedia(setSuspended), []);
 
   // Сброс при смене тайтла/URL
   useEffect(() => {
@@ -179,7 +187,7 @@ export default function TitlePreview({ src, title }: Props) {
     video.muted = true;
 
     const play = () => {
-      if (document.hidden || !inView) return;
+      if (document.hidden || !inView || suspended) return;
       const promise = video.play();
       if (promise && typeof promise.catch === "function") {
         promise.catch(() => {
@@ -191,14 +199,14 @@ export default function TitlePreview({ src, title }: Props) {
       if (document.hidden) video.pause();
       else play();
     };
-    if (inView) play();
+    if (inView && !suspended) play();
     else video.pause();
     document.addEventListener("visibilitychange", onVisibility);
     return () => {
       document.removeEventListener("visibilitychange", onVisibility);
       video.pause();
     };
-  }, [shouldLoad, inView]);
+  }, [shouldLoad, inView, suspended]);
 
   // Страховка к нативному loop: в Safari после конца клипа иногда нужно
   // явно вернуть время в начало и снова запустить ролик.
@@ -210,7 +218,7 @@ export default function TitlePreview({ src, title }: Props) {
     } catch {
       /* перемотка может быть недоступна до загрузки метаданных */
     }
-    if (document.hidden || !inView) return;
+    if (document.hidden || !inView || suspended) return;
     const promise = video.play();
     if (promise && typeof promise.catch === "function") {
       promise.catch(() => {

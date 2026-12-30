@@ -14,7 +14,7 @@ from ..services import image_cache
 from ..services import library_artwork as artwork
 from ..services.base import poster_url, poster_url_small
 from ..services.genres import for_ids as genres_for_ids
-from ..services.jellyfin import jellyfin
+from ..services.jellyfin import iter_library, jellyfin
 
 router = APIRouter(prefix="/api/library", tags=["library"])
 
@@ -55,21 +55,28 @@ def _kind(info: dict, tmdb_title: Title | None) -> str:
     """Тип карточки для фильтров: movie, tv, cartoon или anime.
 
     Аниме по D-083: жанр «анимация» и (язык ja или флаг is_anime из TMDb).
-    Если TMDb-метаданных нет — опираемся на жанры Jellyfin.
+    Если у тайтла уже есть жанры TMDb, верим им: жанр Jellyfin может быть
+    ошибочным («мультфильм» у игрового кино). На жанры Jellyfin опираемся
+    только когда TMDb-метаданных ещё нет.
     """
     media = "tv" if info.get("type") == "Series" else "movie"
-    genres = {str(genre).strip().casefold() for genre in (info.get("genres") or [])}
-    animation = bool(genres & ANIMATION_NAMES)
-    anime = False
-    if tmdb_title is not None:
-        genre_ids = {int(genre.get("id") or 0) for genre in (tmdb_title.genres_json or [])}
-        animation = animation or ANIMATION_GENRE_ID in genre_ids
+    jf_genres = {
+        str(genre).strip().casefold() for genre in (info.get("genres") or [])
+    }
+    tmdb_genres = [
+        int(genre.get("id") or 0)
+        for genre in (tmdb_title.genres_json or [])
+        if isinstance(genre, dict)
+    ] if tmdb_title is not None else []
+    if tmdb_genres:
+        animation = ANIMATION_GENRE_ID in tmdb_genres
         if tmdb_title.is_anime is not None:
-            anime = bool(tmdb_title.is_anime)
+            anime = animation and bool(tmdb_title.is_anime)
         else:
             anime = animation and (tmdb_title.original_language or "") == "ja"
-    elif "anime" in genres:
-        anime = True
+    else:
+        animation = bool(jf_genres & ANIMATION_NAMES)
+        anime = "anime" in jf_genres
     if anime:
         return "anime"
     if animation:
@@ -163,32 +170,24 @@ def library_artwork_file(media_type: str, tmdb_id: int) -> Response:
 
 
 def _watched_map(db: Session) -> set[tuple[int, str]]:
-    """Что уже смотрели — по WatchProgress, а не по UserData админа Jellyfin."""
+    """Что уже смотрели — по WatchProgress, а не по UserData админа Jellyfin.
+
+    Только локальные данные: обращение к TMDb за числом сезонов здесь давало
+    до 12 секунд на первый запрос медиатеки. Полностью просмотренные сериалы
+    Jellyfin отдаёт флагом played в самой медиатеке.
+    """
     rows = db.scalars(select(WatchProgress)).all()
     watched: set[tuple[int, str]] = set()
-    series: dict[int, set[int]] = {}
     for row in rows:
-        if row.media_type == "movie":
-            ratio = (
-                row.position_seconds / row.duration_seconds
-                if row.duration_seconds
-                else 0.0
-            )
-            if (row.play_count or 0) > 0 or ratio >= 0.90:
-                watched.add((int(row.tmdb_id), "movie"))
-        elif row.season > 0 and (row.play_count or 0) > 0:
-            series.setdefault(int(row.tmdb_id), set()).add(int(row.season))
-    if series:
-        from ..services.tmdb import tmdb
-
-        for tmdb_id, seasons in series.items():
-            try:
-                details = tmdb().details(tmdb_id, "tv")
-                total = int(details.get("number_of_seasons") or 0)
-            except Exception:
-                total = 0
-            if total and len(seasons) >= total:
-                watched.add((tmdb_id, "tv"))
+        if row.media_type != "movie":
+            continue
+        ratio = (
+            row.position_seconds / row.duration_seconds
+            if row.duration_seconds
+            else 0.0
+        )
+        if (row.play_count or 0) > 0 or ratio >= 0.90:
+            watched.add((int(row.tmdb_id), "movie"))
     return watched
 
 
@@ -218,12 +217,12 @@ def library_items(
     artwork.ensure_async(library)
     query = _search_text(q.strip())
     rows: list[tuple[int, dict, str, str]] = []
-    for tmdb_id, info in library.items():
+    for tmdb_id, media_type_of_item, info in iter_library(library):
         rows.append(
             (
                 int(tmdb_id),
                 info,
-                "tv" if info.get("type") == "Series" else "movie",
+                media_type_of_item,
                 _added_at(info),
             )
         )
@@ -305,18 +304,18 @@ def library_recent(
     # сортируем до сборки карточек: иначе на каждый запрос строились карточки
     # всех ~300 тайтлов медиатеки, а отдавались только последние limit
     ordered = sorted(
-        library.items(),
-        key=lambda pair: _added_at(pair[1]),
+        iter_library(library),
+        key=lambda entry: _added_at(entry[2]),
         reverse=True,
     )[:limit]
     titles: dict[tuple[int, str], Title] = {}
     if ordered:
-        ids = {int(tmdb_id) for tmdb_id, _info in ordered}
+        ids = {int(tmdb_id) for tmdb_id, _media, _info in ordered}
         loaded = db.scalars(select(Title).where(Title.tmdb_id.in_(ids))).all()
         titles = {(title.tmdb_id, title.media_type): title for title in loaded}
     items = [
         _card(tmdb_id, info, db, titles=titles)
-        for tmdb_id, info in ordered
+        for tmdb_id, _media, info in ordered
     ]
     response.headers.update(CACHE_HEADERS)
     return items

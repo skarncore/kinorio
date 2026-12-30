@@ -8,6 +8,7 @@ from datetime import datetime, timedelta
 from typing import Any
 
 from sqlalchemy import select, text as sql_text
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from ..cache import cache, make_key
@@ -835,4 +836,12 @@ def backfill(db: Session) -> None:
         )
     if rows:
         db.add_all(rows)
-        db.commit()
+        try:
+            db.commit()
+        except IntegrityError:
+            # Две вкладки (или страница и worker) одновременно досыпали
+            # историю: второй INSERT падал на дубле id и отдавал 500 на
+            # /api/downloads. Строки уже записал соседний запрос — их
+            # подхватит следующий проход.
+            db.rollback()
+            log.info("downloads backfill: concurrent insert skipped")

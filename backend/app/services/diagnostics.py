@@ -8,8 +8,31 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from ..config import get_settings
-from ..models import IndexerEvent
+from ..models import IndexerEvent, MediaRequest, Title
 from ..utils import utcnow
+
+# Диагностика «Почему не скачалось?» относится только к заявкам, которые
+# ещё не закрыты успешно и не отменены. Фоновая проверка календаря и карточек
+# не должна плодить ошибки поиска для тайтлов, которые пользователь не
+# запрашивал, и для уже скачанных релизов.
+HIDDEN_REQUEST_STATUSES = ("available", "cancelled")
+
+
+def has_relevant_request(db: Session, tmdb_id: int, media_type: str) -> bool:
+    title_id = db.scalar(
+        select(Title.id).where(
+            Title.tmdb_id == int(tmdb_id), Title.media_type == media_type
+        )
+    )
+    if title_id is None:
+        return False
+    status = db.scalar(
+        select(MediaRequest.status)
+        .where(MediaRequest.title_id == title_id)
+        .order_by(MediaRequest.created_at.desc())
+        .limit(1)
+    )
+    return status is not None and status not in HIDDEN_REQUEST_STATUSES
 
 REASONS: dict[str, dict[str, Any]] = {
     "no_results": {
@@ -363,6 +386,8 @@ def record_release_outcome(
         return
     if state in ("skipped", "skipped_in_library"):
         return
+    if not has_relevant_request(db, tmdb_id, media_type):
+        return
     reason = _reason_from_warning(warning, state)
     dropped = list(dropped or [])
     indexers = list(indexers or [])
@@ -510,10 +535,20 @@ def list_events(db: Session, days: int = 14) -> list[dict[str, Any]]:
         )
         .order_by(IndexerEvent.last_seen_at.desc())
     ).all()
-    return [event_view(row) for row in rows]
+    relevant: dict[tuple[int, str], bool] = {}
+    events: list[dict[str, Any]] = []
+    for row in rows:
+        key = (int(row.tmdb_id), row.media_type)
+        if key not in relevant:
+            relevant[key] = has_relevant_request(db, *key)
+        if relevant[key]:
+            events.append(event_view(row))
+    return events
 
 
 def title_events(db: Session, tmdb_id: int, media_type: str) -> list[dict[str, Any]]:
+    if not has_relevant_request(db, tmdb_id, media_type):
+        return []
     rows = db.scalars(
         select(IndexerEvent)
         .where(

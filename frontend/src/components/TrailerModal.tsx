@@ -1,5 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
+import { setBackgroundMediaPaused } from "../backgroundMedia";
 import { useConfig } from "../config";
+import { nativePlaybackAvailable } from "../nativePlayer";
 import { loadYouTube } from "../youtube";
 import type { Card, TrailerCandidate } from "../types";
 import { useBackHandler } from "../backHandler";
@@ -36,6 +38,7 @@ export default function TrailerModal({ card, trailers, onClose }: Props) {
   mutedRef.current = muted;
 
   const trailer = trailers[selected] ?? trailers[0] ?? null;
+  const onAndroidTv = nativePlaybackAvailable();
   const visibleTrailers = trailers.slice(0, 6);
   const hasRussian = trailers.some((item) => item.language === "ru");
   const atStart = selected <= 0;
@@ -46,6 +49,11 @@ export default function TrailerModal({ card, trailers, onClose }: Props) {
     setPhase("loading");
     setApiFailed(false);
   }, [card.tmdb_id]);
+
+  useEffect(() => {
+    setBackgroundMediaPaused(true);
+    return () => setBackgroundMediaPaused(false);
+  }, []);
 
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
@@ -85,6 +93,10 @@ export default function TrailerModal({ card, trailers, onClose }: Props) {
             videoId: trailer.youtube_key,
             playerVars: {
               autoplay: 1,
+              // В WebView 83 на приставке собственные контролы YouTube
+              // схлопываются в нулевой блок (новый CSS плеера): пользуемся
+              // панелью модалки, как в рееле.
+              controls: onAndroidTv ? 0 : 1,
               rel: 0,
               modestbranding: 1,
               playsinline: 1,
@@ -152,6 +164,10 @@ export default function TrailerModal({ card, trailers, onClose }: Props) {
   useEffect(() => {
     return () => {
       try {
+        // сначала глушим поток, потом убираем iframe: звук не тянется
+        // хвостом после закрытия окна
+        playerRef.current?.stopVideo?.();
+        playerRef.current?.mute?.();
         playerRef.current?.destroy?.();
       } catch {
         /* ignore */
@@ -193,7 +209,11 @@ export default function TrailerModal({ card, trailers, onClose }: Props) {
   const progress = duration > 0 ? Math.min(1, position / duration) : 0;
 
   return (
-    <div className="modal-backdrop" onClick={onClose} role="presentation">
+    <div
+      className={`modal-backdrop is-trailer${fullscreen ? " is-fullscreen" : ""}`}
+      onClick={onClose}
+      role="presentation"
+    >
       <div
         className={`modal trailer-modal${fullscreen ? " is-fullscreen" : ""}`}
         onClick={(event) => event.stopPropagation()}

@@ -316,8 +316,10 @@ export const api = {
       { method: "POST", body: JSON.stringify(body) },
     ),
 
-  season: (tmdbId: number, seasonNumber: number) =>
-    request<EpisodeOut[]>(`/api/titles/${tmdbId}/season/${seasonNumber}`),
+  season: (tmdbId: number, seasonNumber: number, fresh = false) =>
+    request<EpisodeOut[]>(
+      `/api/titles/${tmdbId}/season/${seasonNumber}${fresh ? "?fresh=1" : ""}`,
+    ),
 
   // Страница персоны грузится тремя частями: шапка → карточки → Wikidata.
   personHead: (personId: number) =>

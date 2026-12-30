@@ -167,7 +167,7 @@ def plan_library(db: Session, limit: int | None = None) -> dict[str, int]:
     Возвращает счётчики: added / updated / unchanged / removed. Уже готовые
     клипы с тем же манифестом не трогаем; изменился исходник — снова pending.
     """
-    from .jellyfin import jellyfin
+    from .jellyfin import iter_library, jellyfin
 
     try:
         snapshot = jellyfin().library()
@@ -183,11 +183,10 @@ def plan_library(db: Session, limit: int | None = None) -> dict[str, int]:
     stats = {"added": 0, "updated": 0, "unchanged": 0, "removed": 0}
     now = utcnow()
 
-    items = list(snapshot.items())
+    items = list(iter_library(snapshot))
     if limit is not None:
         items = items[: max(0, int(limit))]
-    for tmdb_id, info in items:
-        media_type = "tv" if str(info.get("type")) == "Series" else "movie"
+    for tmdb_id, media_type, info in items:
         key = (int(tmdb_id), media_type)
         manifest = _build_manifest(media_type, info)
         if manifest is None:

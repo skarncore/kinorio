@@ -225,6 +225,74 @@ def test_library_sort_orders(client, monkeypatch):
     ]
 
 
+def test_kind_trusts_tmdb_genres_over_jellyfin(monkeypatch):
+    from app.models import Title
+    from app.routers.library import _kind
+
+    live_movie = Title(
+        tmdb_id=910001,
+        media_type="movie",
+        title="Игровое кино",
+        genres_json=[{"id": 28}],
+        original_language="en",
+        is_anime=False,
+    )
+    # Jellyfin ошибочно пометил игровой фильм «мультфильмом» — не верим
+    assert _kind({"type": "Movie", "genres": ["мультфильм"]}, live_movie) == "movie"
+
+    live_anime_flag = Title(
+        tmdb_id=910002,
+        media_type="movie",
+        title="Не мультфильм",
+        genres_json=[{"id": 28}],
+        original_language="ja",
+        is_anime=True,
+    )
+    assert _kind({"type": "Movie", "genres": ["Animation"]}, live_anime_flag) == "movie"
+
+
+def test_library_watched_map_has_no_tmdb_calls(monkeypatch):
+    from app.db import SessionLocal
+    from app.models import User, WatchProgress
+    from app.routers import library as library_module
+
+    def fail_tmdb():
+        raise AssertionError("library filters must not call TMDb")
+
+    monkeypatch.setattr("app.services.tmdb.tmdb", fail_tmdb)
+
+    with SessionLocal() as db:
+        user = User(name="library-watched-test")
+        db.add(user)
+        db.flush()
+        db.add_all(
+            [
+                WatchProgress(
+                    user_id=user.id,
+                    tmdb_id=910010,
+                    media_type="movie",
+                    season=0,
+                    episode=0,
+                    play_count=1,
+                ),
+                WatchProgress(
+                    user_id=user.id,
+                    tmdb_id=910011,
+                    media_type="tv",
+                    season=1,
+                    episode=1,
+                    play_count=1,
+                ),
+            ]
+        )
+        db.commit()
+        watched = library_module._watched_map(db)
+
+    assert (910010, "movie") in watched
+    # сериалы не ходят в TMDb за числом сезонов; их «просмотрено» даёт Jellyfin
+    assert all(media != "tv" for _id, media in watched)
+
+
 def test_library_search_ignores_yo_and_case(client, monkeypatch):
     from app.routers import library as library_module
 

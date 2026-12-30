@@ -88,12 +88,19 @@ class PlaybackPlan(BaseModel):
     # номер сезона и серии, если играем эпизод (нативный плеер показывает их)
     season: int | None = None
     episode: int | None = None
+    # идентификатор HLS-сессии Jellyfin: им плеер останавливает старый транскод
+    play_session_id: str | None = None
 
 
 class PlaybackProgress(BaseModel):
     item_id: str
     position_ms: int = 0
     played: bool = False
+
+
+class PlaybackStop(BaseModel):
+    item_id: str
+    play_session_id: str
 
 
 class CastMember(BaseModel):

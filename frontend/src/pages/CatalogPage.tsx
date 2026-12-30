@@ -1,38 +1,45 @@
 import { useEffect, useState } from "react";
 import { cardPoster } from "../poster";
-import { useNavigate } from "react-router-dom";
+import { useNavigate, useSearchParams } from "react-router-dom";
 import { api } from "../api";
+import {
+  CATALOG_KINDS,
+  catalogKindFrom,
+  type CatalogKind,
+} from "../catalogKind";
 import type { CatalogItem } from "../types";
 
-export type CatalogKind = "movies" | "series" | "cartoons" | "anime";
+export type { CatalogKind } from "../catalogKind";
 
 const META: Record<CatalogKind, { eyebrow: string; title: string; text: string }> = {
   movies: {
     eyebrow: "Популярное",
-    title: "Фильмы",
+    title: "Сейчас смотрят",
     text: "Популярные фильмы, которые уже вышли и которых нет в медиатеке.",
   },
   series: {
     eyebrow: "Популярное",
-    title: "Сериалы",
+    title: "Сейчас смотрят",
     text: "Популярные сериалы, которые уже вышли и которых нет в медиатеке.",
   },
   cartoons: {
     eyebrow: "Популярное",
-    title: "Мультфильмы",
+    title: "Сейчас смотрят",
     text: "Популярная анимация, кроме аниме: уже вышла и доступна для запроса.",
   },
   anime: {
     eyebrow: "Популярное",
-    title: "Аниме",
+    title: "Сейчас смотрят",
     text: "Популярное аниме — фильмы и сериалы, которых нет в медиатеке.",
   },
 };
 
 const PAGE_SIZE = 42;
 
-export default function CatalogPage({ kind }: { kind: CatalogKind }) {
+export default function CatalogPage() {
   const navigate = useNavigate();
+  const [searchParams, setSearchParams] = useSearchParams();
+  const kind = catalogKindFrom(searchParams.get("kind"));
   const meta = META[kind];
   const [items, setItems] = useState<CatalogItem[]>([]);
   const [hasMore, setHasMore] = useState(false);
@@ -64,6 +71,12 @@ export default function CatalogPage({ kind }: { kind: CatalogKind }) {
     };
   }, [kind]);
 
+  const chooseKind = (next: CatalogKind) => {
+    if (next === kind) return;
+    setSearchParams({ kind: next }, { replace: true });
+    window.scrollTo(0, 0);
+  };
+
   const loadMore = () => {
     if (loadingMore) return;
     setLoadingMore(true);
@@ -86,6 +99,21 @@ export default function CatalogPage({ kind }: { kind: CatalogKind }) {
           <h1>{meta.title}</h1>
           <p className="muted">{meta.text}</p>
         </div>
+      </div>
+
+      <div className="chips catalog-tabs" role="tablist" aria-label="Что смотрим">
+        {CATALOG_KINDS.map((option) => (
+          <button
+            key={option.id}
+            type="button"
+            role="tab"
+            aria-selected={kind === option.id}
+            className={`chip${kind === option.id ? " selected" : ""}`}
+            onClick={() => chooseKind(option.id)}
+          >
+            {option.label}
+          </button>
+        ))}
       </div>
 
       {loading && (

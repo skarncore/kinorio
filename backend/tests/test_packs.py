@@ -651,6 +651,28 @@ def test_release_matches_title_allows_shortened_subtitle():
     assert not packs._release_matches_title("The Hobbit (2012) [1080p] [Дублированный]", title)
 
 
+def test_release_matches_title_rejects_longer_series_title():
+    """«Гордость» не должна цеплять «Гордость и предубеждение»."""
+    from app.services import packs
+
+    title = Title(
+        id="t-pride", tmdb_id=317336, media_type="tv",
+        title="Гордость", original_title="Гордость", year=2026,
+    )
+    wrong = (
+        "Гордость и предубеждение / Pride and Prejudice / S1E1-6 of 6 (Эйрос Лин) "
+        "[2026, драма, мелодрама, WEB-DL 1080p] "
+        "[Dub|Videofilm Int., HDrezka + MVO|HDrezka, RHS, LostFilm, TVShows]"
+    )
+    right = (
+        "Гордость / Сезон: 1 / Серии: 1-8 из 8 (Сергей Арутюнян) "
+        "[2026, Комедия, мелодрама, WEBRip 1080p]"
+    )
+
+    assert not packs._release_matches_title(wrong, title)
+    assert packs._release_matches_title(right, title)
+
+
 def test_release_seasons_parses_ranges():
     from app.services import packs
 
@@ -767,6 +789,114 @@ def test_quality_matches_rejects_cam_and_xvid():
     assert _quality_matches("Some.Movie.2026.480p.BDRip", "1080p") is False
     assert _quality_matches("Some.Movie.2026.720p.BDRip", "1080p") is False
     assert _quality_matches("Some.Movie.2026.720p.BDRip", "720p") is True
+
+
+def test_series_candidates_prefers_explicit_1080p_over_unlabelled(monkeypatch):
+    """«Sweetpea S02E01-E06 [MVO]» без тега разрешения оказался SDTV .avi."""
+    from app.services import packs
+    from app.services import prowlarr as prowlarr_module
+
+    class FakeProwlarr:
+        def releases(self, *_args, **_kwargs):
+            return [
+                {
+                    "title": "Sweetpea S02E01-E06 [MVO]",
+                    "size": 4 * GIB,
+                    "seeders": 169,
+                    "indexer": "Tracker A",
+                    "downloadUrl": "http://prowlarr/sdtv",
+                },
+                {
+                    "title": "Дорогуша / Sweetpea / S2E1-6 of 6 [2026] [WEB-DL 1080p] [MVO]",
+                    "size": 18 * GIB,
+                    "seeders": 34,
+                    "indexer": "Tracker B",
+                    "downloadUrl": "http://prowlarr/hd",
+                },
+            ]
+
+    monkeypatch.setattr(prowlarr_module, "prowlarr", lambda: FakeProwlarr())
+    title = Title(
+        id="t-sweetpea", tmdb_id=218347, media_type="tv",
+        title="Дорогуша", original_title="Sweetpea", year=2024,
+    )
+
+    found = packs.series_candidates(title, quality="1080p", missing_seasons={2})
+
+    assert found[0]["download_url"] == "http://prowlarr/hd"
+
+
+def test_series_import_does_not_replace_1080p_with_sdtv(db):
+    """Сериальный пак не должен заменять уже импортированные 1080p на SDTV."""
+    from app.services import packs
+
+    title = Title(id="t-sweetpea2", tmdb_id=218347, media_type="tv", title="Sweetpea", year=2024)
+    db.add(title)
+    db.commit()
+    row = PackDownload(
+        title_id=title.id,
+        tmdb_id=218347,
+        torrent_hash="sw",
+        torrent_name="Sweetpea S02E01-E06 [MVO]",
+        kind="series",
+        status="importing",
+    )
+    db.add(row)
+    db.commit()
+
+    class FakeSonarr:
+        def __init__(self) -> None:
+            self.files: list[dict] = []
+            self.removed: list[str] = []
+
+        def manual_import_candidates(self, folder: str, _series_id: int):
+            return [
+                {
+                    "path": f"{folder}/Sweetpea - S02E01 - Pilot SDTV.avi",
+                    "series": {"id": 17},
+                    "episodes": [{"id": 525}],
+                    "quality": {"quality": {"name": "SDTV"}},
+                    "languages": [{"name": "Russian"}],
+                }
+            ]
+
+        def episodes(self, _series_id: int, *, include_files: bool = False):
+            return [
+                {
+                    "id": 525,
+                    "hasFile": True,
+                    "episodeFile": {"quality": {"quality": {"name": "WEBDL-1080p"}}},
+                }
+            ]
+
+        def quality_profile(self, _profile_id: int):
+            return {
+                "items": [
+                    {"quality": {"name": "SDTV"}, "allowed": False},
+                    {"quality": {"name": "WEBDL-1080p"}, "allowed": True},
+                ]
+            }
+
+        def series_detail(self, _series_id: int):
+            return {"id": 17, "qualityProfileId": 9}
+
+        def manual_import(self, files: list[dict]) -> dict:
+            self.files = files
+            return {}
+
+    class FakeClient:
+        def torrent(self, _hash: str):
+            return {"content_path": "/downloads/Sweetpea", "save_path": "/downloads"}
+
+        def remove(self, torrent_hash: str, delete_files: bool = False) -> None:
+            pass
+
+    son = FakeSonarr()
+    packs._import_series(db, row, FakeClient(), son, 17)
+
+    assert son.files == []
+    assert row.status == "failed"
+    assert "SDTV" in (row.error or "")
 
 
 def test_candidates_prefers_configured_priority_and_filters_size_quality(monkeypatch):
@@ -1871,6 +2001,243 @@ def test_series_pack_imports_numbered_files_without_season_marker(db):
 
     assert [item["episodeIds"] for item in son.files] == [[601], [602], [603]]
     assert [item["path"] for item in son.files] == [f"{folder}/{name}" for name in files]
+
+
+def test_series_pack_maps_segment_titles_to_multiple_episodes(db):
+    """«22 - The Declaration... - Kitty Hawked - 24 Karat Kat» = три серии S02.
+
+    Sonarr по числу в названии серии привязывал файл к S01E24, остальные
+    файлы не узнавал. Сопоставляем сегменты с названиями серий из Sonarr.
+    """
+    from app.services import packs
+
+    title = Title(
+        id="t-jerry",
+        tmdb_id=676,
+        media_type="tv",
+        title="Том и Джерри: Сказки",
+        year=2006,
+    )
+    db.add(title)
+    db.commit()
+    row = PackDownload(
+        title_id=title.id,
+        tmdb_id=676,
+        torrent_hash="jerry",
+        torrent_name="Tom and Jerry Tales S01-S02 [1080p] [DVO]",
+        kind="series",
+        status="importing",
+    )
+    db.add(row)
+    db.commit()
+
+    folder = "/media/.downloads/Tom and Jerry Tales (2006-2008)"
+    names = [
+        "01 - Tiger Cat - Feeding Time - Polar Peril.mkv",
+        "13 - Piranha Be Loved (By You) - Spook House Mouse - Abracadumb.mkv",
+        "22 - The Declaration of Independunce - Kitty Hawked - 24 Karat Kat.mkv",
+    ]
+    titles = {
+        (1, 1): "Tiger Cat",
+        (1, 2): "Feeding Time",
+        (1, 3): "Polar Peril",
+        (1, 24): "Northern Light Fish Fight",
+        (1, 37): "Piranha Be Loved By You",
+        (1, 38): "Spook House Mouse",
+        (1, 39): "Abracadumb",
+        (2, 25): "The Declaration of Independunce",
+        (2, 26): "Kitty Hawked",
+        (2, 27): "24 Karat Kat",
+    }
+
+    class FakeSonarr:
+        def __init__(self) -> None:
+            self.files: list[dict] = []
+
+        def manual_import_candidates(self, _folder: str, _series_id: int):
+            # Sonarr узнал только один файл, и то неверно — по «24 Karat Kat».
+            return [
+                {
+                    "path": f"{folder}/{name}",
+                    "series": {"id": 11} if name.startswith("22 ") else None,
+                    "episodes": [{"id": 1024}] if name.startswith("22 ") else [],
+                    "quality": {"quality": {"id": 3, "name": "HDTV-1080p"}},
+                    "languages": [{"id": 0, "name": "Unknown"}],
+                }
+                for name in names
+            ]
+
+        def episodes(self, _series_id: int):
+            return [
+                {
+                    "id": season * 1000 + number,
+                    "seasonNumber": season,
+                    "episodeNumber": number,
+                    "title": title_text,
+                    "hasFile": False,
+                }
+                for (season, number), title_text in titles.items()
+            ]
+
+        def series_detail(self, _series_id: int) -> dict:
+            return {"originalLanguage": {"id": 1, "name": "English"}}
+
+        def manual_import(self, files: list[dict]) -> dict:
+            self.files = files
+            return {"id": 777}
+
+    class FakeClient:
+        def torrent(self, _hash: str):
+            return {"content_path": folder, "save_path": "/media/.downloads"}
+
+        def files(self, _hash: str):
+            return [{"name": name, "size": 300 * 1024 * 1024} for name in names]
+
+    son = FakeSonarr()
+    packs._import_series(db, row, FakeClient(), son, 11)
+
+    by_path = {item["path"]: item for item in son.files}
+    assert len(by_path) == 3
+    assert by_path[f"{folder}/{names[0]}"]["episodeIds"] == [1001, 1002, 1003]
+    assert by_path[f"{folder}/{names[1]}"]["episodeIds"] == [1037, 1038, 1039]
+    assert by_path[f"{folder}/{names[2]}"]["episodeIds"] == [2025, 2026, 2027]
+    assert row.file_index == 777
+
+
+def test_series_pack_waits_for_manual_import_command(db, monkeypatch):
+    """Пак не закрывается, пока команда ManualImport ещё выполняется."""
+    from app.services import packs
+
+    title = Title(id="t-cmd", tmdb_id=676, media_type="tv", title="Show", year=2006)
+    db.add(title)
+    db.commit()
+    row = PackDownload(
+        title_id=title.id,
+        tmdb_id=676,
+        torrent_hash="cmd",
+        torrent_name="Show S01",
+        kind="series",
+        status="importing",
+        file_index=900,
+    )
+    db.add(row)
+    db.commit()
+
+    class FakeSonarr:
+        enabled = True
+
+        def __init__(self) -> None:
+            self.state = "started"
+
+        def find_by_tmdb(self, _tmdb: int):
+            return 11
+
+        def command_status(self, _command_id: int):
+            return {
+                "status": self.state,
+                "result": "successful" if self.state == "completed" else None,
+            }
+
+        def episodes(self, _series_id: int):
+            return [{"id": 1, "hasFile": self.state == "completed"}]
+
+    class FakeClient:
+        removed: list[tuple[str, bool]] = []
+
+        def remove(self, torrent_hash: str, *, delete_files: bool = False) -> None:
+            self.removed.append((torrent_hash, delete_files))
+
+    done: list[int | None] = []
+
+    def fake_done(db_, row_, client_):
+        done.append(row_.file_index)
+        row_.status = "imported"
+        db_.commit()
+        return 1
+
+    son = FakeSonarr()
+    client = FakeClient()
+    monkeypatch.setattr(packs, "sonarr", lambda: son)
+    monkeypatch.setattr(packs, "_done_series", fake_done)
+
+    assert packs._advance_series(db, row, client) == 0
+    assert done == []
+    assert row.status == "importing"
+
+    son.state = "completed"
+    assert packs._advance_series(db, row, client) == 1
+    assert done == [900]
+
+
+def test_series_candidates_matches_season_subtitle_from_tmdb(monkeypatch):
+    """«Ландыши»: раздачи называются «Ландыши. Вторая весна S02E01-E08»."""
+    from app.services import packs
+    from app.services import prowlarr as prowlarr_module
+    from app.services import tmdb as tmdb_module
+
+    class FakeProwlarr:
+        def releases(self, *_args, **_kwargs):
+            return [
+                {
+                    "title": "Ландыши. Вторая весна S02E01-E08 [2025, Россия, "
+                    "мелодрама, комедия, музыка, WEBRip 1080p]",
+                    "size": 11 * GIB,
+                    "seeders": 287,
+                    "indexer": "Indexer A",
+                    "downloadUrl": "http://prowlarr/landyshi-s2",
+                },
+                {
+                    "title": "Ландыши. Такая нежная любовь S01E01-E07 "
+                    "[2024, драма, комедия, музыка, WEBRip 1080p]",
+                    "size": 10 * GIB,
+                    "seeders": 120,
+                    "indexer": "Indexer A",
+                    "downloadUrl": "http://prowlarr/landyshi-s1",
+                },
+                {
+                    "title": "Ландыши и другие S02E01-E08 [WEBRip 1080p]",
+                    "size": 9 * GIB,
+                    "seeders": 999,
+                    "indexer": "Tracker",
+                    "downloadUrl": "http://prowlarr/foreign",
+                },
+            ]
+
+    class FakeTmdb:
+        def english_title(self, *_args, **_kwargs):
+            return None
+
+        def details(self, _tmdb_id: int, _media_type: str = "movie"):
+            return {
+                "seasons_info": [
+                    {"number": 1, "name": "Такая нежная любовь"},
+                    {"number": 2, "name": "Вторая весна"},
+                ]
+            }
+
+    monkeypatch.setattr(prowlarr_module, "prowlarr", lambda: FakeProwlarr())
+    monkeypatch.setattr(tmdb_module, "tmdb", lambda: FakeTmdb())
+    title = Title(
+        id="t-landyshi",
+        tmdb_id=256467,
+        media_type="tv",
+        title="Ландыши",
+        original_title="Ландыши",
+        original_language="ru",
+        year=2025,
+    )
+
+    found = packs.series_candidates(
+        title,
+        quality="1080p",
+        missing_seasons={1, 2},
+        missing_episodes={1: set(range(1, 8)), 2: set(range(1, 9))},
+    )
+
+    assert [item["download_url"] for item in found] == [
+        "http://prowlarr/landyshi-s2",
+        "http://prowlarr/landyshi-s1",
+    ]
 
 
 def test_series_candidates_uses_english_title_for_anime(monkeypatch):

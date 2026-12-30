@@ -5,10 +5,7 @@ import SearchPanel from "./SearchPanel";
 const SECTIONS = [
   { to: "/", label: "Главная", end: true },
   { to: "/pick", label: "1 из 3", cta: true },
-  { to: "/movies", label: "Фильмы" },
-  { to: "/series", label: "Сериалы" },
-  { to: "/cartoons", label: "Мультфильмы" },
-  { to: "/anime", label: "Аниме" },
+  { to: "/trending", label: "Сейчас смотрят" },
   { to: "/calendar", label: "Календарь" },
   { to: "/tv", label: "ТВ" },
   { to: "/library", label: "Медиатека" },
@@ -59,10 +56,7 @@ export default function Header() {
         <NavLink to="/pick" className="nav-cta">
           1 из 3
         </NavLink>
-        <NavLink to="/movies">Фильмы</NavLink>
-        <NavLink to="/series">Сериалы</NavLink>
-        <NavLink to="/cartoons">Мультфильмы</NavLink>
-        <NavLink to="/anime">Аниме</NavLink>
+        <NavLink to="/trending">Сейчас смотрят</NavLink>
         <NavLink to="/calendar">Календарь</NavLink>
         <NavLink to="/tv">ТВ</NavLink>
         <NavLink to="/library">Медиатека</NavLink>

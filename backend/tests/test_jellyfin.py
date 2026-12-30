@@ -46,6 +46,29 @@ def test_series_episodes_treats_missing_season_as_first():
     assert season_number(2) == 2
 
 
+def test_episode_state_treats_near_finished_as_watched():
+    from app.services.jellyfin import TICKS, JellyfinClient
+
+    def row(position_seconds: int) -> dict:
+        return {
+            "Id": "ep-1",
+            "MediaSources": [{"Container": "mkv"}],
+            "RunTimeTicks": 1000 * TICKS,
+            "UserData": {
+                "Played": False,
+                "PlaybackPositionTicks": position_seconds * TICKS,
+            },
+        }
+
+    near_end = JellyfinClient.episode_state(row(985))
+    assert near_end["watched"] is True
+    assert near_end["progress"] == 1.0
+
+    partial = JellyfinClient.episode_state(row(500))
+    assert partial["watched"] is False
+    assert partial["progress"] == 0.5
+
+
 def _mtime_iso(timestamp: int) -> str:
     return datetime.fromtimestamp(timestamp, tz=timezone.utc).strftime(
         "%Y-%m-%dT%H:%M:%S.%fZ"
@@ -134,9 +157,47 @@ def test_build_library_uses_local_tmdb_fallback(db, monkeypatch):
 
     built = client._build_library()
 
-    assert list(built) == [808]
-    assert built[808]["title"] == "Shrek (2001)"
-    assert built[808]["media_type"] == "movie"
+    assert list(built) == [(808, "movie")]
+    assert built[(808, "movie")]["title"] == "Shrek (2001)"
+    assert built[(808, "movie")]["media_type"] == "movie"
+
+
+def test_build_library_keeps_movie_and_series_with_same_tmdb_id(monkeypatch):
+    """TMDb id 676 бывает и у фильма, и у сериала — оба должны остаться."""
+    client = JellyfinClient.__new__(JellyfinClient)
+    movie = _raw(tmdb_id="676", height=1080)
+    movie["Name"] = "Перл Харбор"
+    movie["Type"] = "Movie"
+    series = _raw(tmdb_id="676", height=0)
+    series["Name"] = "Том и Джерри: Сказки"
+    series["Type"] = "Series"
+    series["MediaSources"] = []
+    monkeypatch.setattr(client, "_all_items", lambda _params: [movie, series])
+    monkeypatch.setattr(client, "_sonarr_tmdb_by_path", lambda: {})
+    monkeypatch.setattr(
+        client, "_series_quality", lambda _id: {"height": None, "hdr": False}
+    )
+
+    built = client._build_library()
+
+    assert set(built) == {(676, "movie"), (676, "tv")}
+    assert built[(676, "movie")]["title"] == "Перл Харбор"
+    assert built[(676, "tv")]["title"] == "Том и Джерри: Сказки"
+    from app.services.jellyfin import library_item
+
+    assert library_item(built, 676, "movie")["title"] == "Перл Харбор"
+    assert library_item(built, 676, "tv")["title"] == "Том и Джерри: Сказки"
+
+
+def test_library_cache_roundtrip_keeps_media_type_keys():
+    from app.services.jellyfin import decode_library, encode_library
+
+    data = {
+        (676, "movie"): {"tmdb_id": 676, "media_type": "movie", "title": "Перл Харбор"},
+        (676, "tv"): {"tmdb_id": 676, "media_type": "tv", "title": "Том и Джерри"},
+    }
+
+    assert decode_library(encode_library(data)) == data
 
 
 def test_hdr_detection_ignores_sdr():
@@ -176,6 +237,39 @@ def test_resume_point_falls_back_to_last_watched(monkeypatch):
     assert series.resume_point(1) == {"season": 1, "episode": 2, "progress": 1.0}
 
 
+def test_resume_point_skips_finished_episodes_without_timestamps(monkeypatch):
+    """Серии 1-6 досмотрены (≥90%), 7-я начата — продолжаем с 7-й."""
+    from app.services import series
+
+    states = {
+        f"1:{n}": {"watched": True, "progress": 1.0, "last_played": None}
+        for n in range(1, 7)
+    }
+    states["1:7"] = {"watched": False, "progress": 0.0095, "last_played": None}
+    states["1:8"] = {"watched": False, "progress": None, "last_played": None}
+
+    class FakeJellyfin:
+        def series_episodes(self, _tmdb_id: int) -> dict:
+            return states
+
+    monkeypatch.setattr(series, "jellyfin", lambda: FakeJellyfin())
+    assert series.resume_point(1) == {"season": 1, "episode": 7, "progress": 0.0095}
+
+
+def test_resume_point_picks_last_watched_without_timestamps(monkeypatch):
+    from app.services import series
+
+    class FakeJellyfin:
+        def series_episodes(self, _tmdb_id: int) -> dict:
+            return {
+                f"1:{n}": {"watched": True, "progress": 1.0, "last_played": None}
+                for n in range(1, 9)
+            }
+
+    monkeypatch.setattr(series, "jellyfin", lambda: FakeJellyfin())
+    assert series.resume_point(1) == {"season": 1, "episode": 8, "progress": 1.0}
+
+
 def _library_client():
     from app.cache import cache
 
@@ -193,12 +287,21 @@ def _library_client():
 
 
 def test_library_serves_stale_snapshot_while_rebuilding(monkeypatch):
-    from app.services.jellyfin import LIBRARY_STALE_TTL
+    from app.services.jellyfin import (
+        LIBRARY_STALE_CACHE_KIND,
+        LIBRARY_STALE_TTL,
+        encode_library,
+    )
 
     client, cache = _library_client()
-    stale = {603: {"tmdb_id": 603, "media_type": "movie", "title": "Матрица"}}
+    stale = encode_library(
+        {(603, "movie"): {"tmdb_id": 603, "media_type": "movie", "title": "Матрица"}}
+    )
     cache.set(
-        "jellyfin", make_key("jellyfin", "library-last"), stale, LIBRARY_STALE_TTL
+        "jellyfin",
+        make_key("jellyfin", LIBRARY_STALE_CACHE_KIND),
+        stale,
+        LIBRARY_STALE_TTL,
     )
 
     rebuilt = {"called": False}
@@ -211,17 +314,67 @@ def test_library_serves_stale_snapshot_while_rebuilding(monkeypatch):
 
     result = client.library()
 
-    assert result[603]["title"] == "Матрица"
+    assert result[(603, "movie")]["title"] == "Матрица"
     assert rebuilt["called"] is True  # пересборка запущена в фоне
 
 
 def test_library_uses_fresh_snapshot_without_rebuild(monkeypatch):
+    from app.services.jellyfin import LIBRARY_CACHE_KIND, encode_library
+
     client, cache = _library_client()
-    fresh = {603: {"tmdb_id": 603, "media_type": "movie", "title": "Матрица"}}
-    cache.set("jellyfin", make_key("jellyfin", "library"), fresh, 300)
+    fresh = encode_library(
+        {(603, "movie"): {"tmdb_id": 603, "media_type": "movie", "title": "Матрица"}}
+    )
+    cache.set("jellyfin", make_key("jellyfin", LIBRARY_CACHE_KIND), fresh, 300)
 
     monkeypatch.setattr(client, "_refresh_library_async", lambda: (_ for _ in ()).throw(AssertionError))
 
     result = client.library()
 
-    assert result[603]["title"] == "Матрица"
+    assert result[(603, "movie")]["title"] == "Матрица"
+
+
+def test_stop_encoding_calls_active_encodings_with_session_ids(monkeypatch):
+    from app.services import jellyfin as jellyfin_module
+
+    calls: list[dict] = []
+
+    class FakeHttp:
+        def get_json(self, service, url, **kwargs):
+            return [
+                {"Id": "web-session", "DeviceId": "web-dev", "Client": "Jellyfin Web"},
+                {"Id": "api-session", "DeviceId": "api-dev", "Client": "CinePick"},
+            ]
+
+        def request(self, service, method, url, **kwargs):
+            calls.append(
+                {
+                    "service": service,
+                    "method": method,
+                    "url": url,
+                    "params": kwargs.get("params"),
+                }
+            )
+
+    client = JellyfinClient.__new__(JellyfinClient)
+    client.settings = Settings(
+        _env_file=None,
+        jellyfin_url="http://jellyfin.local:8096",
+        jellyfin_api_key="test-key",
+    )
+    client.mock = False
+    monkeypatch.setattr(jellyfin_module, "get_http", lambda: FakeHttp())
+
+    assert client.stop_encoding("a" * 32) is True
+    assert calls == [
+        {
+            "service": "jellyfin",
+            "method": "DELETE",
+            "url": "http://jellyfin.local:8096/Videos/ActiveEncodings",
+            "params": {
+                "playSessionId": "a" * 32,
+                "deviceId": "api-dev",
+                "sessionId": "api-session",
+            },
+        }
+    ]

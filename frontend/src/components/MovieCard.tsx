@@ -2,6 +2,7 @@ import type { Card } from "../types";
 import {
   nativeItemPlaybackAvailable,
   openJellyfinCard,
+  playJellyfinStereoItem,
   playOrOpenJellyfin,
 } from "../nativePlayer";
 import { askPlaybackChoice } from "../playbackChoice";
@@ -110,6 +111,10 @@ export default function MovieCard({
                   askPlaybackChoice(card.title, (choice) => {
                     if (choice === "jellyfin") {
                       openJellyfinCard(card.jellyfin_url as string);
+                      return;
+                    }
+                    if (choice === "cinepick-pcm") {
+                      playJellyfinStereoItem(card.jellyfin_item_id as string);
                       return;
                     }
                     playOrOpenJellyfin(

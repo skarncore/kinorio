@@ -1195,7 +1195,6 @@ input[type="radio"] {
 
 .title-page {
   position: relative;
-  isolation: isolate;
   display: grid;
   grid-template-columns: minmax(0, 1fr);
   gap: 16px;
@@ -1236,32 +1235,33 @@ input[type="radio"] {
   object-fit: cover;
   display: block;
   filter: saturate(1.05);
-  /* Мягкий 16:9-овал: многоступенчатое затухание без видимого контура. */
-  -webkit-mask-image: radial-gradient(
+}
+
+/* Мягкий 16:9-овал: затухание делаем не маской на <video> (на Android
+   WebView ТВ маска на аппаратном видео-слое не применяется, и превью
+   остаётся резким прямоугольником), а полупрозрачным слоем поверх
+   видео — он рисуется в обычном WebView-слое и работает везде. */
+.title-preview::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  /* z-index обязателен: в Android WebView аппаратный видео-слой рисуется
+     поверх positioned-псевдоэлементов с z-index:auto, и без явного
+     z-index овал и затемнение на видео не видны. */
+  z-index: 2;
+  background: radial-gradient(
     ellipse 50% 50% at 50% 50%,
-    #000 0%,
-    #000 34%,
-    rgba(0, 0, 0, 0.96) 44%,
-    rgba(0, 0, 0, 0.88) 54%,
-    rgba(0, 0, 0, 0.74) 64%,
-    rgba(0, 0, 0, 0.56) 73%,
-    rgba(0, 0, 0, 0.36) 81%,
-    rgba(0, 0, 0, 0.2) 88%,
-    rgba(0, 0, 0, 0.08) 94%,
-    transparent 100%
-  );
-  mask-image: radial-gradient(
-    ellipse 50% 50% at 50% 50%,
-    #000 0%,
-    #000 34%,
-    rgba(0, 0, 0, 0.96) 44%,
-    rgba(0, 0, 0, 0.88) 54%,
-    rgba(0, 0, 0, 0.74) 64%,
-    rgba(0, 0, 0, 0.56) 73%,
-    rgba(0, 0, 0, 0.36) 81%,
-    rgba(0, 0, 0, 0.2) 88%,
-    rgba(0, 0, 0, 0.08) 94%,
-    transparent 100%
+    transparent 0%,
+    transparent 34%,
+    rgba(11, 11, 15, 0.04) 44%,
+    rgba(11, 11, 15, 0.12) 54%,
+    rgba(11, 11, 15, 0.26) 64%,
+    rgba(11, 11, 15, 0.44) 73%,
+    rgba(11, 11, 15, 0.64) 81%,
+    rgba(11, 11, 15, 0.8) 88%,
+    rgba(11, 11, 15, 0.92) 94%,
+    var(--bg) 100%
   );
 }
 
@@ -1270,6 +1270,7 @@ input[type="radio"] {
   position: absolute;
   inset: 0;
   pointer-events: none;
+  z-index: 3;
   background: linear-gradient(
     90deg,
     var(--bg) 0%,
@@ -1306,6 +1307,50 @@ input[type="radio"] {
   .title-preview {
     display: none !important;
   }
+}
+
+/* На ТВ превью крупнее: 93% вместо 62% (в 1,5 раза по ширине). */
+html[data-device="tv"] .title-preview {
+  width: min(93%, 3150px);
+}
+
+/* На большом ТВ-превью овал и затемнение под текстом должны быть
+   заметны, но центр кадра остаётся ярким: к краям уходит овал, слева
+   плавное затемнение под текстом, сверху/снизу лёгкая виньетка. */
+html[data-device="tv"] .title-preview::before {
+  background: radial-gradient(
+    ellipse 50% 50% at 50% 50%,
+    transparent 0%,
+    transparent 30%,
+    rgba(11, 11, 15, 0.04) 42%,
+    rgba(11, 11, 15, 0.12) 52%,
+    rgba(11, 11, 15, 0.24) 62%,
+    rgba(11, 11, 15, 0.4) 71%,
+    rgba(11, 11, 15, 0.58) 79%,
+    rgba(11, 11, 15, 0.78) 87%,
+    rgba(11, 11, 15, 0.94) 95%,
+    var(--bg) 100%
+  );
+}
+
+html[data-device="tv"] .title-preview::after {
+  background:
+    linear-gradient(
+      90deg,
+      var(--bg) 0%,
+      rgba(11, 11, 15, 0.82) 12%,
+      rgba(11, 11, 15, 0.58) 30%,
+      rgba(11, 11, 15, 0.3) 50%,
+      rgba(11, 11, 15, 0.1) 68%,
+      transparent 84%
+    ),
+    linear-gradient(
+      180deg,
+      rgba(11, 11, 15, 0.35) 0%,
+      rgba(11, 11, 15, 0) 14%,
+      rgba(11, 11, 15, 0) 86%,
+      rgba(11, 11, 15, 0.4) 100%
+    );
 }
 
 .title-layout {
@@ -3984,6 +4029,23 @@ button.person-relation-card {
   flex-direction: column;
   overflow-y: auto;
   background: var(--surface);
+}
+
+/* Окно трейлера живёт поверх интерфейса с масштабом (zoom 2/3 на десктопе,
+   0.5/0.75 на ТВ). Размеры считаем в процентах от backdrop, а не от vw/vh
+   с делением на --ui-scale: Safari при zoom ведёт себя с vw иначе (viewport
+   уже в масштабированных единицах) и окно раздувалось в 2–4 раза, уезжая
+   за экран. Проценты одинаково работают в Chrome, Safari и WebView 83. */
+.modal-backdrop.is-trailer {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.modal.trailer-modal {
+  width: 85%;
+  max-width: 85%;
+  max-height: 100%;
 }
 
 .modal .iframe-wrap {
@@ -7672,10 +7734,22 @@ html[data-device="mobile"][data-text="xxlarge"] {
   border: 0;
 }
 
-/* Полный экран: чипы убираем, видео на весь кадр, панель поверх снизу. */
+/* Полный экран: чипы убираем, видео на весь кадр, панель поверх снизу.
+   fixed по четырём краям + 100% от вьюпорта: при zoom vw/vh давали
+   половину физического экрана, а padding backdrop сдвигал окно за край. */
+.modal-backdrop.is-fullscreen {
+  display: block;
+  padding: 0;
+}
+
 .modal.trailer-modal.is-fullscreen {
-  width: 100vw;
-  height: 100vh;
+  position: fixed;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  left: 0;
+  width: 100%;
+  height: 100%;
   max-width: none;
   max-height: none;
   border: 0;
@@ -7713,7 +7787,7 @@ html[data-device="mobile"][data-text="xxlarge"] {
 
 /* Диалог выбора плеера: CinePick или Jellyfin (D-071) */
 .playback-chooser {
-  width: min(680px, 92vw);
+  width: min(980px, 92vw);
 }
 
 .playback-chooser h2 {
@@ -7802,11 +7876,16 @@ html[data-device="mobile"][data-text="xxlarge"] {
   }
 }
 
-@media (min-width: 1201px) and (max-width: 1899px) {
+/* на телевизоре и десктопе меню всегда одной ровной строкой */
+@media (min-width: 1101px) {
   .nav-inner {
-    display: grid;
-    grid-template-columns: repeat(7, auto);
-    justify-content: center;
+    flex-wrap: nowrap;
+    gap: 4px;
+  }
+
+  .nav a {
+    padding-left: 10px;
+    padding-right: 10px;
   }
 }
 
@@ -7817,13 +7896,12 @@ html[data-device="mobile"][data-text="xxlarge"] {
 @media (max-height: 820px) {
   .modal.trailer-modal {
     /* на ТВ окно почти на весь экран: видео занимает остаток высоты,
-       панель и чипы компактные */
-    width: min(96vw, 1400px);
-    /* базовое .modal ограничивает 85vw — здесь окно должно быть шире */
-    max-width: 96vw;
-    height: calc(100vh - 24px);
-    height: calc(100dvh - 24px);
-    max-height: calc(100dvh - 24px);
+       панель и чипы компактные. Проценты от backdrop — без vw/vh и
+       деления на --ui-scale (см. комментарий выше про Safari) */
+    width: 96%;
+    max-width: 96%;
+    height: 100%;
+    max-height: 100%;
     overflow: hidden;
   }
 
@@ -7969,8 +8047,11 @@ html[data-device="mobile"][data-text="xxlarge"] {
 
 .rating-stars {
   display: inline-flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 1px;
+  row-gap: 4px;
+  max-width: 100%;
 }
 
 .rating-star {
@@ -8014,12 +8095,17 @@ html[data-device="mobile"][data-text="xxlarge"] {
   display: flex;
   align-items: center;
   justify-content: center;
+  overflow-y: auto;
   background: rgba(0, 0, 0, 0.62);
   padding: 18px;
 }
 
 .rating-prompt {
-  width: min(520px, 100%);
+  width: min(680px, 100%);
+  max-width: 100%;
+  max-height: calc(100vh - 36px);
+  max-height: calc(100dvh - 36px);
+  overflow: auto;
   display: grid;
   grid-template-columns: 110px minmax(0, 1fr);
   gap: 16px;
@@ -8046,10 +8132,16 @@ html[data-device="mobile"][data-text="xxlarge"] {
   display: grid;
   gap: 10px;
   align-content: start;
+  min-width: 0;
 }
 
 .rating-prompt-body h3 {
   margin: 0;
+  overflow-wrap: anywhere;
+}
+
+.rating-prompt .rating-stars-md .rating-star {
+  font-size: 1.35rem;
 }
 
 .rating-prompt-actions {
@@ -8066,7 +8158,21 @@ html[data-device="mobile"][data-text="xxlarge"] {
   }
 
   .rating-prompt {
-    grid-template-columns: 80px minmax(0, 1fr);
+    grid-template-columns: 1fr;
+    justify-items: start;
+  }
+
+  .rating-prompt-poster {
+    width: 96px;
+    max-width: 100%;
+  }
+
+  .rating-prompt-body {
+    width: 100%;
+  }
+
+  .rating-prompt .rating-stars-md .rating-star {
+    font-size: 1.1rem;
   }
 }
 

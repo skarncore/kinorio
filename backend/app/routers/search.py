@@ -19,7 +19,7 @@ from ..services import series
 from ..services.calendar_feed import calendar_cached
 from ..services.home_feed import trending_cached
 from ..services.title_feed import detail_cached
-from ..services.jellyfin import jellyfin
+from ..services.jellyfin import jellyfin, library_item
 from ..services.tmdb import tmdb
 from ..services.library import (
     search,
@@ -304,7 +304,10 @@ def title_diagnostics(
 
 @router.get("/titles/{tmdb_id}/season/{season_number}", response_model=list[EpisodeOut])
 def season_episodes(
-    tmdb_id: int, season_number: int, db: Session = Depends(get_db)
+    tmdb_id: int,
+    season_number: int,
+    fresh: bool = False,
+    db: Session = Depends(get_db),
 ) -> list[EpisodeOut]:
     """Серии сезона: состав из TMDb, кроме случаев разной нумерации сезонов.
 
@@ -320,7 +323,11 @@ def season_episodes(
         # у аниме TMDb может не знать «второй сезон» — Sonarr знает
         tmdb_error = exc
     client = jellyfin()
-    states = client.series_episodes(tmdb_id)
+    states = (
+        client.series_episodes(tmdb_id, fresh=True)
+        if fresh
+        else client.series_episodes(tmdb_id)
+    )
     sonarr_rows = series.sonarr_episodes(db, tmdb_id)
     sonarr_season = [row for row in sonarr_rows if row["season"] == season_number]
     files = {
@@ -341,7 +348,9 @@ def season_episodes(
 
     series_item_id = None
     try:
-        series_item_id = (client.library().get(int(tmdb_id)) or {}).get("item_id")
+        series_item_id = (
+            library_item(client.library(), int(tmdb_id), "tv") or {}
+        ).get("item_id")
     except Exception:
         series_item_id = None
     series_url = None

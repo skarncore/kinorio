@@ -1,4 +1,4 @@
-import { Fragment, useEffect, useState } from "react";
+import { Fragment, useEffect, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 import { api } from "../api";
 import DownloadsDiagnostics from "../components/DownloadsDiagnostics";
@@ -34,34 +34,53 @@ export default function DownloadsPage() {
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
   const [openEpisodes, setOpenEpisodes] = useState<Record<string, boolean>>({});
+  const inFlight = useRef(0);
 
-  const load = async () => {
+  const load = async (force = false) => {
+    if (inFlight.current > 0 && !force) return;
+    inFlight.current += 1;
     try {
-      const [next, waiting] = await Promise.all([
-        api.downloads(),
-        api.pendingDownloads().catch(() => []),
-      ]);
-      setItems(next);
-      setPending(waiting);
-      setError(null);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : "Загрузки недоступны");
+      // Активные загрузки и «Ожидают релиза» запрашиваются параллельно,
+      // но показываются независимо: pending ходит в Radarr за датами
+      // релиза и не должен держать спиннер над уже готовым списком.
+      const active = api
+        .downloads()
+        .then((next) => {
+          setItems(next);
+          setError(null);
+        })
+        .catch((err) => {
+          setError(err instanceof Error ? err.message : "Загрузки недоступны");
+        })
+        .finally(() => setLoading(false));
+      const waiting = api
+        .pendingDownloads()
+        .then(setPending)
+        .catch(() => undefined);
+      await Promise.all([active, waiting]);
     } finally {
-      setLoading(false);
+      inFlight.current -= 1;
     }
   };
 
   useEffect(() => {
+    const tick = () => {
+      if (!document.hidden) void load();
+    };
     void load();
-    const timer = window.setInterval(load, 10000);
-    return () => window.clearInterval(timer);
+    const timer = window.setInterval(tick, 10000);
+    document.addEventListener("visibilitychange", tick);
+    return () => {
+      window.clearInterval(timer);
+      document.removeEventListener("visibilitychange", tick);
+    };
   }, []);
 
   const cancelPending = async (item: PendingDownload) => {
     setBusy(item.id);
     try {
       await api.cancelRequest(item.id);
-      await load();
+      await load(true);
     } catch (err) {
       setError(err instanceof Error ? err.message : "Не удалось отменить заявку");
     } finally {
@@ -74,7 +93,7 @@ export default function DownloadsPage() {
     try {
       if (item.paused) await api.startDownload(item.id);
       else await api.stopDownload(item.id);
-      await load();
+      await load(true);
     } catch (err) {
       setError(err instanceof Error ? err.message : "Не удалось изменить загрузку");
     } finally {

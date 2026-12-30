@@ -13,6 +13,16 @@
   </head>
   <body>
     <script>
+      // Android TV WebView из-за плотности экрана (density 320) отдаёт
+      // CSS-вьюпорт 960×540, и TV-вёрстка на 1920 переключалась на планшетные
+      // брейкпоинты: контент и превью сжимались. В APK фиксируем ширину
+      // макета 1920 CSS-px, WebView сам масштабирует её под экран.
+      if (window.CinePickNative) {
+        var tvViewport = document.querySelector('meta[name="viewport"]');
+        if (tvViewport) {
+          tvViewport.setAttribute("content", "width=1920, viewport-fit=cover");
+        }
+      }
       // масштаб интерфейса: выбор из настроек, иначе обычный.
       // ?scale=compact|l нормальный вариант для проверки без сохранения.
       (function () {

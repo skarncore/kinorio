@@ -6,7 +6,7 @@
  * клика — тогда запуск остаётся внутри пользовательского действия.
  */
 
-export type PlaybackChoice = "cinepick" | "jellyfin";
+export type PlaybackChoice = "cinepick" | "cinepick-pcm" | "jellyfin";
 
 type Listener = (open: boolean) => void;
 

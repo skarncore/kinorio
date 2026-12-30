@@ -51,6 +51,26 @@ def _items(client: Any, user_id: str, path: str, params: dict[str, Any]) -> list
     return data.get("Items") or [] if isinstance(data, dict) else []
 
 
+def _all_items(
+    client: Any, user_id: str, path: str, params: dict[str, Any], *, batch: int = 200
+) -> list[dict[str, Any]]:
+    """Обойти весь список по страницам: Resume легко превышает 50 записей."""
+    result: list[dict[str, Any]] = []
+    start = 0
+    while True:
+        page = _items(
+            client,
+            user_id,
+            path,
+            {**params, "Limit": batch, "StartIndex": start},
+        )
+        result.extend(page)
+        if len(page) < batch:
+            break
+        start += len(page)
+    return result
+
+
 def _ensure_user(db: Session, jf_user: dict[str, Any]) -> str:
     jellyfin_id = str(jf_user.get("Id"))
     row = db.scalar(select(User).where(User.jellyfin_user_id == jellyfin_id))
@@ -160,7 +180,13 @@ def _drop_stale(
         db.delete(stale)
 
 
-def _progress(db: Session, user_id: str, item: dict[str, Any]) -> bool:
+def _progress(
+    db: Session,
+    user_id: str,
+    item: dict[str, Any],
+    *,
+    played_at: datetime | None = None,
+) -> bool:
     media_type = "tv" if item.get("Type") == "Episode" else "movie"
     ids = item.get("ProviderIds") or {}
     episode_tmdb = int(ids.get("Tmdb") or 0) or None
@@ -181,7 +207,7 @@ def _progress(db: Session, user_id: str, item: dict[str, Any]) -> bool:
     duration = int(item.get("RunTimeTicks") or 0) // TICKS
     played = bool(user_data.get("Played"))
     watched = _is_watched(played, position, duration)
-    last_played = _last_played(user_data)
+    last_played = _last_played(user_data) or played_at
     # PlayCount — только из Jellyfin: не выдумываем просмотр по позиции.
     play_count = int(user_data.get("PlayCount") or 0)
     title_text, year_text, poster_path = _snapshot(db, int(tmdb_id), media_type, item)
@@ -221,6 +247,17 @@ def _progress(db: Session, user_id: str, item: dict[str, Any]) -> bool:
         if media_type == "tv":
             _drop_stale(db, user_id, episode_tmdb, tmdb_id, season, episode)
         return True
+    before = (
+        row.position_seconds,
+        row.duration_seconds,
+        row.play_count,
+        row.watched,
+        row.title,
+        row.year,
+        row.poster_path,
+        row.last_played_at,
+        row.watched_at,
+    )
     row.position_seconds = max(0, position)
     row.duration_seconds = max(0, duration) or row.duration_seconds
     row.play_count = play_count
@@ -232,16 +269,25 @@ def _progress(db: Session, user_id: str, item: dict[str, Any]) -> bool:
         row.year = year_text
     if poster_path:
         row.poster_path = poster_path
-    if watched:
-        if last_played:
-            if row.watched_at is None or last_played > row.watched_at:
-                row.watched_at = last_played
-        elif play_count == 0:
-            # позиция у концовки без Played/PlayCount — это resume, а не
-            # подтверждённый просмотр; времени у него нет.
-            row.watched_at = None
+    if watched and last_played:
+        if row.watched_at is None or last_played > row.watched_at:
+            row.watched_at = last_played
     row.watched = row.watched or watched
-    row.updated_at = now
+    after = (
+        row.position_seconds,
+        row.duration_seconds,
+        row.play_count,
+        row.watched,
+        row.title,
+        row.year,
+        row.poster_path,
+        row.last_played_at,
+        row.watched_at,
+    )
+    # updated_at — время последнего изменения, а не каждого синка: иначе
+    # старые записи выглядят так, будто их пересмотрели только что.
+    if before != after:
+        row.updated_at = now
     if media_type == "tv":
         _drop_stale(db, user_id, episode_tmdb, tmdb_id, season, episode)
     return True
@@ -283,6 +329,73 @@ def _cleanup_orphans(db: Session) -> int:
     return removed
 
 
+def record_progress(item_id: str) -> bool:
+    """Сразу обновить историю по элементу, прогресс которого только что сохранён.
+
+    Не ждём 15-минутный sync: после выхода из плеера карточка и «История
+    просмотра» должны сразу знать о просмотре и запросить оценку.
+    """
+    client = jellyfin()
+    if client.mock or not client.enabled:
+        return False
+    jellyfin_id = client._resolve_user()
+    if not jellyfin_id:
+        return False
+    try:
+        item = get_http().get_json(
+            "jellyfin",
+            client._url(f"/Users/{jellyfin_id}/Items/{item_id}"),
+            params={
+                "Fields": (
+                    "ProviderIds,UserData,SeriesProviderIds,RunTimeTicks,"
+                    "ProductionYear,SeriesProductionYear,SeriesName"
+                )
+            },
+            headers=client._headers,
+        )
+    except Exception:  # noqa: BLE001 — история не должна ломать плеер
+        log.warning("watch record: item %s unavailable", item_id)
+        return False
+    if not isinstance(item, dict):
+        return False
+    media_type = "tv" if item.get("Type") == "Episode" else "movie"
+    tmdb_id = 0
+    if media_type == "tv":
+        tmdb_id = int((item.get("SeriesProviderIds") or {}).get("Tmdb") or 0)
+        if not tmdb_id and item.get("SeriesId"):
+            tmdb_id = int(_series_tmdb(client, str(item["SeriesId"])) or 0)
+    else:
+        tmdb_id = int((item.get("ProviderIds") or {}).get("Tmdb") or 0)
+    # POST UserData из плеера не пишет LastPlayedDate; время просмотра
+    # фиксируем сами в момент сохранения прогресса.
+    try:
+        with session_scope() as db:
+            user = db.scalar(
+                select(User).where(User.jellyfin_user_id == str(jellyfin_id))
+            )
+            if user is None:
+                user = User(
+                    name="Jellyfin",
+                    jellyfin_user_id=str(jellyfin_id),
+                    role="user",
+                )
+                db.add(user)
+                db.flush()
+            saved = _progress(db, user.id, item, played_at=utcnow())
+            db.commit()
+        if tmdb_id:
+            # Карточка сериала кэширует статусы серий на 30 с: после выхода
+            # из плеера она должна увидеть прогресс сразу, без перезагрузки.
+            try:
+                cache.delete(make_key("jellyfin", "series-episodes", int(tmdb_id)))
+            except Exception:
+                log.debug("series episodes cache invalidation failed", exc_info=True)
+        return saved
+    except Exception:  # noqa: BLE001 — история не должна ломать плеер
+        log.warning("watch record failed for %s", item_id, exc_info=True)
+        return False
+
+
 def sync() -> int:
     """Обойти всех пользователей Jellyfin и обновить историю."""
     settings = get_settings()
@@ -297,22 +410,20 @@ def sync() -> int:
         for jf_user in _users(client):
             user_id = _ensure_user(db, jf_user)
             jellyfin_id = str(jf_user["Id"])
-            items = _items(
+            items = _all_items(
                 client,
                 jellyfin_id,
                 f"/Users/{jellyfin_id}/Items/Resume",
                 {
-                    "Limit": 50,
                     "Recursive": "true",
                     "MediaTypes": "Video",
                     "Fields": fields,
                 },
-            ) + _items(
+            ) + _all_items(
                 client,
                 jellyfin_id,
                 f"/Users/{jellyfin_id}/Items",
                 {
-                    "Limit": 200,
                     "Recursive": "true",
                     "IncludeItemTypes": "Movie,Episode",
                     "Filters": "IsPlayed",

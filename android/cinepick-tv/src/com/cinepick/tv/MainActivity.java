@@ -313,6 +313,7 @@ public class MainActivity extends Activity {
         // пользователь ждёт то же место, откуда ушёл.
         if (returningFromPlayer) {
             returningFromPlayer = false;
+            notifyPlayerReturned();
             return;
         }
         if (leavingForExternal) {
@@ -331,6 +332,29 @@ public class MainActivity extends Activity {
             return;
         }
         loadHome();
+    }
+
+    /**
+     * Сообщить странице о возврате из нативного плеера.
+     *
+     * PlayerActivity сохраняет позицию в Jellyfin в onPause/onStop, уже
+     * после возврата в эту Activity: даём запросу прогресса дойти до
+     * сервера, затем просим страницу перечитать серии без перезагрузки.
+     */
+    private void notifyPlayerReturned() {
+        if (webView == null) {
+            return;
+        }
+        webView.postDelayed(new Runnable() {
+            @Override
+            public void run() {
+                if (webView != null) {
+                    webView.evaluateJavascript(
+                            "window.dispatchEvent(new Event('cinepick:player-closed'));",
+                            null);
+                }
+            }
+        }, 1500L);
     }
 
     /** Главная страница интерфейса: без пути, только корень сервера. */
@@ -488,24 +512,25 @@ public class MainActivity extends Activity {
         if (url == null || !url.startsWith("cinepick://play/")) {
             return false;
         }
-        String itemId = url.substring("cinepick://play/".length());
-        int cut = itemId.indexOf('?');
-        if (cut >= 0) {
-            itemId = itemId.substring(0, cut);
+        PlayScheme play = PlayScheme.parse(url);
+        if (play != null) {
+            startJellyfinPlay(play.itemId, null, play.pcm, play.quality);
         }
-        try {
-            itemId = java.net.URLDecoder.decode(itemId, "UTF-8");
-        } catch (Exception ignored) {
-        }
-        if (itemId.isEmpty()) {
-            return true;
-        }
-        startJellyfinPlay(itemId, null);
         return true;
     }
 
     /** План запрашивает Java и запускает нативный плеер. */
     private void startJellyfinPlay(final String itemId, final String fallbackUrl) {
+        startJellyfinPlay(itemId, fallbackUrl, false, null);
+    }
+
+    private void startJellyfinPlay(final String itemId, final String fallbackUrl,
+                                   final boolean pcm) {
+        startJellyfinPlay(itemId, fallbackUrl, pcm, null);
+    }
+
+    private void startJellyfinPlay(final String itemId, final String fallbackUrl,
+                                   final boolean pcm, final String quality) {
         Log.i("CinePickBridge", "playJellyfin item=" + itemId);
         new Thread(new Runnable() {
             @Override
@@ -516,7 +541,8 @@ public class MainActivity extends Activity {
                 }
                 String body = null;
                 try {
-                    body = fetchText(origin + "/api/play/" + itemId);
+                    body = fetchText(PlayerActivity.planUrl(
+                            origin, itemId, MainActivity.this, pcm, quality));
                 } catch (Exception exc) {
                     Log.w("CinePickBridge", "plan failed: " + exc);
                 }
@@ -535,11 +561,14 @@ public class MainActivity extends Activity {
                             fallbackUrl == null ? "" : fallbackUrl);
                     final int season = plan.optInt("season", 0);
                     final int episode = plan.optInt("episode", 0);
+                    final String playSession = plan.optString(
+                            "play_session_id", "");
                     runOnUiThread(new Runnable() {
                         @Override
                         public void run() {
                             launchPlayer(url, mime, planTitle, (int) startMs,
-                                    planItem, planFallback, season, episode);
+                                    planItem, planFallback, season, episode, pcm,
+                                    quality, playSession);
                         }
                     });
                 } catch (Exception exc) {
@@ -570,12 +599,29 @@ public class MainActivity extends Activity {
 
     private boolean launchPlayer(String url, String mime, String title, int startMs,
                                  String itemId, String fallbackUrl) {
-        return launchPlayer(url, mime, title, startMs, itemId, fallbackUrl, 0, 0);
+        return launchPlayer(url, mime, title, startMs, itemId, fallbackUrl,
+                0, 0, false, null, null);
     }
 
     private boolean launchPlayer(String url, String mime, String title, int startMs,
                                  String itemId, String fallbackUrl,
-                                 int season, int episode) {
+                                 int season, int episode, boolean pcm) {
+        return launchPlayer(url, mime, title, startMs, itemId, fallbackUrl,
+                season, episode, pcm, null, null);
+    }
+
+    private boolean launchPlayer(String url, String mime, String title, int startMs,
+                                 String itemId, String fallbackUrl,
+                                 int season, int episode, boolean pcm,
+                                 String quality) {
+        return launchPlayer(url, mime, title, startMs, itemId, fallbackUrl,
+                season, episode, pcm, quality, null);
+    }
+
+    private boolean launchPlayer(String url, String mime, String title, int startMs,
+                                 String itemId, String fallbackUrl,
+                                 int season, int episode, boolean pcm,
+                                 String quality, String playSession) {
         Log.i("CinePickBridge", "play url=" + url + " own=" + ownPage()
                 + " page=" + pageOrigin
                 + " server=" + originOf(prefs().getString(KEY_URL, "")));
@@ -593,6 +639,11 @@ public class MainActivity extends Activity {
                 fallbackUrl == null ? "" : fallbackUrl);
         intent.putExtra(PlayerActivity.EXTRA_SEASON, season);
         intent.putExtra(PlayerActivity.EXTRA_EPISODE, episode);
+        intent.putExtra(PlayerActivity.EXTRA_PCM, pcm);
+        intent.putExtra(PlayerActivity.EXTRA_QUALITY,
+                quality == null ? "" : quality);
+        intent.putExtra(PlayerActivity.EXTRA_PLAY_SESSION,
+                playSession == null ? "" : playSession);
         runOnUiThread(new Runnable() {
             @Override
             public void run() {

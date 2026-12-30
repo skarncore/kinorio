@@ -23,7 +23,7 @@ from ..cache import cache, make_key
 from ..config import get_settings
 from ..db import session_scope
 from ..models import Event, MediaRequest, Title
-from ..quality import parse_release_title, release_year_mismatch
+from ..quality import is_relevant_release, parse_release_title, release_year_mismatch
 from ..utils import utcnow
 from . import packs
 from .radarr import radarr
@@ -113,6 +113,63 @@ def _russian_audio(release: dict[str, Any]) -> bool:
     return parse_release_title(str(release.get("title") or "")).audio_language == "ru"
 
 
+_YEAR = re.compile(r"\b(19|20)\d{2}\b")
+
+
+def _unknown_movie_only(release: dict[str, Any]) -> bool:
+    """Radarr отклонил раздачу только как «Unknown Movie».
+
+    Такое отклонение — не запрет профиля, но и качать всё подряд нельзя.
+    Дополнительно допускаем только привычный отказ по баллам CF.
+    """
+    rejections = [str(item) for item in (release.get("rejections") or [])]
+    if not rejections:
+        return False
+    has_unknown = False
+    for item in rejections:
+        lowered = item.lower()
+        if "unknown movie" in lowered:
+            has_unknown = True
+        elif "custom formats" in lowered and "profile minimum" in lowered:
+            continue
+        else:
+            return False
+    return has_unknown
+
+
+def _unknown_ru_original_ok(
+    release: dict[str, Any],
+    *,
+    min_resolution: int,
+    year: int | None,
+    names: tuple[str | None, ...],
+) -> bool:
+    """Узкий обход «Unknown Movie» для фильмов с русским оригиналом.
+
+    Radarr не сопоставляет раздачу с фильмом, если в названии стоит вставка
+    вроде «Битва моторов (Илья Маланин) [2026, ...]». Для русского оригинала
+    берём такой релиз, только когда:
+    - отказ Radarr — только Unknown Movie (качество/размер разрешены);
+    - в названии есть название или оригинал фильма;
+    - есть год фильма (±1): без года Radarr раздачу не примет;
+    - разрешение не ниже запрошенного (размер и сиды проверяются выше).
+    """
+    if not _unknown_movie_only(release):
+        return False
+    title = str(release.get("title") or "")
+    clean_names = tuple(name for name in names if name and name.strip())
+    if not clean_names:
+        return False
+    if not is_relevant_release(title, *clean_names, year=year):
+        return False
+    if year:
+        years = [int(match.group(0)) for match in _YEAR.finditer(title)]
+        if not any(abs(item - int(year)) <= 1 for item in years):
+            return False
+    resolution = _resolution_of(release) or parse_release_title(title).resolution or 0
+    return resolution >= min_resolution
+
+
 def pick_release(
     releases: list[dict[str, Any]],
     *,
@@ -136,18 +193,31 @@ def pick_release(
 
     Если известен год фильма, одноимённый релиз другого года отбрасывается:
     «The Fall (2006)» — не «Запределье» 2008 года.
+
+    Для фильмов с русским оригиналом (require_russian=False) допускается
+    узкий обход Unknown Movie, когда название и год фильма совпадают с
+    раздачей, а остальные проверки профиля пройдены.
     """
-    usable = [
-        release
-        for release in releases
-        if release.get("downloadAllowed")
-        and int(release.get("seeders") or 0) >= min_seeders
-        and _plausible(release, min_resolution)
-        and (not release.get("rejected") or _score_rejection_only(release))
-        and not release_year_mismatch(
-            str(release.get("title") or ""), *names, year=year
+    usable: list[dict[str, Any]] = []
+    for release in releases:
+        if int(release.get("seeders") or 0) < min_seeders:
+            continue
+        if not _plausible(release, min_resolution):
+            continue
+        if release_year_mismatch(str(release.get("title") or ""), *names, year=year):
+            continue
+        # Unknown Movie обходим только для русского оригинала: Radarr не
+        # сопоставил раздачу из-за вставки в имени, а не из-за чужого фильма
+        unknown_ok = not require_russian and _unknown_ru_original_ok(
+            release, min_resolution=min_resolution, year=year, names=names
         )
-    ]
+        if not release.get("downloadAllowed") and not unknown_ok:
+            continue
+        if release.get("rejected") and not (
+            _score_rejection_only(release) or unknown_ok
+        ):
+            continue
+        usable.append(release)
     accepted = [release for release in usable if not release.get("rejected")]
     if not require_russian:
         # фильм снят на русском: маркера «Дублированный/DVO» в названии нет,
@@ -273,7 +343,7 @@ def _grab_best(
         if not guid:
             break
         try:
-            client.grab_release(guid, int(pick.get("indexerId") or 0))
+            client.grab_release(guid, int(pick.get("indexerId") or 0), movie_id)
         except Exception:
             tried.add(guid)
             log.warning(

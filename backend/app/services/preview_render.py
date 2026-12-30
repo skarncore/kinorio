@@ -274,13 +274,24 @@ def render_preview(
     # временный файл должен иметь .mp4-суффикс, чтобы ffmpeg понял контейнер
     if temp_path.suffix.lower() != ".mp4":
         temp_path = output_path.with_name(output_path.name + ".tmp.mp4")
+    # Ключ crops — индекс куска в segments (его и ждёт build_command), а не
+    # индекс источника: у фильма источник один, кусков до восьми, и без
+    # crop у 1..7 concat падал с «Input link parameters do not match»
+    # (разные размеры кадров) и превью не собиралось.
     crops: dict[int, tuple[int, int, int, int]] = {}
     for index, source in enumerate(sources):
-        used = [segment for segment in segments if segment.source_index == index]
+        used = [
+            (position, segment)
+            for position, segment in enumerate(segments)
+            if segment.source_index == index
+        ]
         path = str(source.get("local_path") or "")
         if not used or not path:
             continue
-        times = [segment.start + min(2.0, segment.duration / 2) for segment in used]
+        times = [
+            segment.start + min(2.0, segment.duration / 2)
+            for _, segment in used
+        ]
         if len(times) > 4:
             step = (len(times) - 1) / 3
             times = [times[round(pos * step)] for pos in range(4)]
@@ -291,7 +302,8 @@ def render_preview(
             threads=threads,
         )
         if crop:
-            crops[index] = crop
+            for position, _ in used:
+                crops[position] = crop
     cmd = build_command(
         segments,
         sources,

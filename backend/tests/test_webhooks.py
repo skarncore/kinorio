@@ -105,6 +105,41 @@ def test_import_event_triggers_jellyfin_scan(client, monkeypatch):
     assert calls == ["scan"]
 
 
+def test_import_resolves_search_diagnostics(client, monkeypatch):
+    """После импорта прошлые ошибки поиска не висят на странице тайтла."""
+    from app.models import IndexerEvent
+    from app.services import diagnostics, jellyfin as jellyfin_service
+
+    class FakeJellyfin:
+        def refresh_library(self):
+            pass
+
+    monkeypatch.setattr(jellyfin_service, "jellyfin", lambda: FakeJellyfin())
+
+    movie = _title(616162, "movie")
+    _request(movie)
+    with SessionLocal() as db:
+        diagnostics.record_event(
+            db,
+            tmdb_id=616162,
+            media_type="movie",
+            title_name="Demo",
+            stage="search",
+            reason_code="no_results",
+            message="empty",
+        )
+
+    response = client.post(
+        "/api/webhooks/arr?token=test-token",
+        json={"eventType": "MovieFileImported", "movie": {"tmdbId": 616162}},
+    )
+
+    assert response.status_code == 200
+    with SessionLocal() as db:
+        event = db.query(IndexerEvent).filter_by(tmdb_id=616162).one()
+        assert event.resolved_at is not None
+
+
 def test_import_failure_records_indexer_from_history(client, monkeypatch):
     from app.models import IndexerEvent
     from app.services import radarr as radarr_module

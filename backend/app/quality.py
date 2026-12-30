@@ -80,6 +80,15 @@ _STUDIOS: tuple[tuple[re.Pattern[str], str], ...] = (
     (re.compile(r"lostfilm", re.IGNORECASE), "LostFilm"),
     (re.compile(r"кириллица", re.IGNORECASE), "Кириллица"),
     (re.compile(r"лиценз", re.IGNORECASE), "Лицензия"),
+    (re.compile(r"coldfilm", re.IGNORECASE), "ColdFilm"),
+    (re.compile(r"viruseproject", re.IGNORECASE), "ViruseProject"),
+    (re.compile(r"baibako", re.IGNORECASE), "BaibaKo"),
+    (re.compile(r"selena international", re.IGNORECASE), "Selena International"),
+    (re.compile(r"амедиа", re.IGNORECASE), "Амедиа"),
+    (re.compile(r"св-дубль", re.IGNORECASE), "СВ-Дубль"),
+    (re.compile(r"ideafilm", re.IGNORECASE), "IdeaFilm"),
+    (re.compile(r"shiza project", re.IGNORECASE), "SHIZA Project"),
+    (re.compile(r"animevost", re.IGNORECASE), "AnimeVost"),
 )
 
 _EDITIONS: tuple[tuple[re.Pattern[str], str], ...] = (

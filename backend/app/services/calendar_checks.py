@@ -12,6 +12,7 @@ from datetime import datetime
 from ..cache import cache, make_key
 from ..config import get_settings, data_root
 from . import library
+from .jellyfin import library_item
 from .release_checks import DEFAULT_PROFILE, cached_check, check_title
 
 log = logging.getLogger(__name__)
@@ -181,7 +182,10 @@ def _build_targets(limit: int, days: int) -> list[dict]:
                     "original_title": title.get("original_title"),
                     "year": title.get("year"),
                     "release_date": title.get("release_date") or "",
-                    "in_library": int(title["tmdb_id"]) in library_map,
+                    "in_library": library_item(
+                        library_map, int(title["tmdb_id"]), title["media_type"]
+                    )
+                    is not None,
                 }
             )
 

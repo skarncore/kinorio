@@ -21,6 +21,7 @@ from ..config import data_root, get_settings
 from ..db import SessionLocal
 from ..http import get_http
 from ..models import Title
+from .jellyfin import iter_library
 
 log = logging.getLogger(__name__)
 
@@ -74,12 +75,11 @@ def _poster_bytes(poster_path: str) -> bytes | None:
     return response.content
 
 
-def sync(db: Session, library: dict[int, dict[str, Any]], *, pause: float = PAUSE) -> int:
+def sync(db: Session, library: dict[Any, dict[str, Any]], *, pause: float = PAUSE) -> int:
     """Догрузить недостающие обложки и удалить лишние."""
     wanted: set[tuple[str, int]] = set()
     saved = 0
-    for tmdb_id, info in library.items():
-        media_type = "tv" if info.get("type") == "Series" else "movie"
+    for tmdb_id, media_type, info in iter_library(library):
         key = (media_type, int(tmdb_id))
         wanted.add(key)
         if exists(*key):

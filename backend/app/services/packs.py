@@ -191,24 +191,99 @@ def _name_variants(value: str) -> list[str]:
     of Power» приходит как «The Lord of the Rings (2022) S01-S02».
     """
     variants: list[str] = []
-    for part in re.split(r"[:|–—]", str(value or "")):
-        normalized = _normalized_name(part)
+    for raw in (str(value or ""), *re.split(r"[:|–—]", str(value or ""))):
+        normalized = _normalized_name(raw)
         if len(normalized) >= 3 and normalized not in variants:
             variants.append(normalized)
     return variants
 
 
-def _release_matches_title(release: str, title: Title) -> bool:
-    """Название релиза должно содержать имя сериала.
+_RELEASE_TITLE_MARKER_RE = re.compile(
+    r"\[|\(|"
+    r"(?<![0-9A-Za-zА-Яа-яЁё])[Ss]\d{1,2}(?:\s*[-–—]\s*[Ss]?\d{1,2})?"
+    r"(?:\s*[EЕ]\d{1,3}(?:\s*[-–—]\s*[EЕ]?\d{1,3})?)?(?![0-9A-Za-zА-Яа-яЁё])|"
+    r"(?<![0-9A-Za-zА-Яа-яЁё])(?:сезон|серии|серия)\s*[:.-]?\s*\d+|"
+    r"(?<![0-9A-Za-zА-Яа-яЁё])(?:WEB[-\s]?DL|WEB[-\s]?Rip|BDRip|BDRemux|"
+    r"Blu[-\s]?Ray|HDRip|HDTVRip|HDTV|DVDRip|SATRip|TVRip|CAMRip|"
+    r"1080p|2160p|720p|480p|4K|UHD|HDR|DUB|MVO|DVO|AVO|"
+    r"дубляж|лицензия|одноголос\w*|многоголос\w*|двухголос\w*)(?![0-9A-Za-zА-Яа-яЁё])|"
+    r"(?<![0-9])(?:19|20)\d{2}(?![0-9])",
+    re.IGNORECASE,
+)
 
-    Поиск по коротким и числовым названиям («12 12 12») иначе цепляет
-    посторонние раздачи: для «12 12 12» приехала «Табакошка / Yani Neko».
+
+def _release_title_parts(release: str) -> list[str]:
+    """Части названия релиза без сезона, года, качества и озвучки."""
+    parts: list[str] = []
+    for chunk in re.split(r"\s*[/|]\s*", str(release or "")):
+        cut = len(chunk)
+        pos = 0
+        while True:
+            match = _RELEASE_TITLE_MARKER_RE.search(chunk, pos)
+            if match is None:
+                break
+            token = match.group(0)
+            # «1923 S01E01»: год в самом начале — часть названия, а не год выхода.
+            if token.isdigit() and not re.search(r"[A-Za-zА-Яа-яЁё]", chunk[: match.start()]):
+                pos = match.end()
+                continue
+            cut = match.start()
+            break
+        normalized = _normalized_name(chunk[:cut])
+        if normalized and normalized not in parts:
+            parts.append(normalized)
+    return parts
+
+
+def _release_matches_title(
+    release: str, title: Title, extra_titles: list[str] | tuple[str, ...] = ()
+) -> bool:
+    """Одна из частей названия релиза совпадает с именем сериала целиком.
+
+    Подстрока не годится: короткое «Гордость» находилось внутри чужого
+    релиза «Гордость и предубеждение». При этом укороченный подзаголовок
+    («The Lord of the Rings» вместо «…: The Rings of Power») допустим.
+
+    `extra_titles` — точные названия-варианты, например «Ландыши. Вторая
+    весна» из названия сезона в TMDb: трекеры выпускают сезоны с подзаголовком.
     """
-    haystack = _normalized_name(release)
-    if not haystack:
+    parts = _release_title_parts(release)
+    if not parts:
         return False
-    needles = _name_variants(title.title) + _name_variants(title.original_title)
-    return any(needle in haystack for needle in needles)
+    needles = set(_name_variants(title.title) + _name_variants(title.original_title))
+    for extra in extra_titles:
+        needles.update(_name_variants(extra))
+    return any(part in needles for part in parts)
+
+
+def _season_aliases(
+    title: Title, missing_seasons: set[int] | None
+) -> list[str]:
+    """Подзаголовки сезонов TMDb: «Ландыши» → «Ландыши. Вторая весна»."""
+    try:
+        from .tmdb import tmdb
+
+        meta = tmdb().details(int(title.tmdb_id), "tv")
+    except Exception:
+        log.debug("tmdb seasons unavailable for %s", title.tmdb_id, exc_info=True)
+        return []
+    bases = [str(name or "").strip() for name in (title.title, title.original_title)]
+    bases = [base for base in bases if base]
+    aliases: list[str] = []
+    for season in meta.get("seasons_info") or []:
+        number = int(season.get("number") or 0)
+        if number <= 0 or (missing_seasons and number not in missing_seasons):
+            continue
+        name = str(season.get("name") or "").strip()
+        normalized_name = _normalized_name(name)
+        # «Сезон 1» / «Season 1» — служебные названия, не подзаголовок
+        if not name or re.fullmatch(r"(сезон|season)\s*\d+", normalized_name):
+            continue
+        for base in bases:
+            alias = f"{base} {name}"
+            if alias not in aliases:
+                aliases.append(alias)
+    return aliases
 
 
 def candidate_from_release(
@@ -441,9 +516,10 @@ def series_candidates(
             seen.add(key)
             rows.append(row)
     result: list[dict[str, Any]] = []
+    season_aliases = _season_aliases(title, missing_seasons)
     for row in rows:
         name = str(row.get("title") or "")
-        if not _release_matches_title(name, title):
+        if not _release_matches_title(name, title, season_aliases):
             continue
         if not _looks_like_series(name):
             continue
@@ -466,7 +542,12 @@ def series_candidates(
                 if not (episodes & wanted):
                     continue
         info = parse_release_title(name)
-        if info.audio_language != "ru":
+        require_russian = str(title.original_language or "").lower() != "ru"
+        if require_russian and info.audio_language != "ru":
+            continue
+        # русский оригинал: маркера озвучки в названии нет, но явно чужой
+        # релиз (Eng и т. п.) всё равно не берём
+        if not require_russian and info.audio_language == "other":
             continue
         if info.cam or (info.codec or "").lower() in ("xvid", "divx"):
             continue
@@ -488,9 +569,20 @@ def series_candidates(
                 "size": size,
                 "seeders": seeders,
                 "indexer": str(row.get("indexer") or ""),
+                # Раздачи без тега разрешения (например, «Sweetpea S02E01-E06
+                # [MVO]») часто оказываются SDTV .avi; при наличии явного
+                # 1080p предпочитаем его.
+                "_explicit_quality": info.resolution is not None,
             }
         )
-    result.sort(key=lambda item: (item["seeders"], item["size"]), reverse=True)
+    result.sort(
+        key=lambda item: (
+            bool(item.get("_explicit_quality")),
+            item["seeders"],
+            item["size"],
+        ),
+        reverse=True,
+    )
     return result[:limit]
 
 
@@ -1578,6 +1670,29 @@ def _advance_series(db: Session, row: PackDownload, client: Any) -> int:
     if row.status == "importing":
         if not series_id:
             return _fail(db, row, "сериала нет в Sonarr", client=client, remove=True)
+        # Импорт в Sonarr идёт командой ManualImport: дожидаемся её
+        # завершения, иначе первая же импортированная серия закроет пак и
+        # остальные файлы будут удалены вместе с торрентом.
+        command_id = int(row.file_index or 0)
+        if command_id:
+            try:
+                command = son.command_status(command_id)
+            except Exception:
+                command = {}
+            state = str(command.get("status") or "").lower()
+            if state in ("queued", "started"):
+                return 0
+            if state == "completed":
+                result = str(command.get("result") or "").lower()
+                if result in ("", "successful"):
+                    try:
+                        episodes = son.episodes(series_id)
+                    except Exception:
+                        return 0
+                    if any(item.get("hasFile") for item in episodes):
+                        return _done_series(db, row, client)
+            row.file_index = None
+            db.commit()
         try:
             episodes = son.episodes(series_id)
         except Exception:
@@ -1615,6 +1730,13 @@ def _file_episode_number(name: str) -> int | None:
         " ",
         stem,
     )
+    # «22 - The Declaration... - 24 Karat Kat»: номер серии — ведущий, а не
+    # число из названия сегмента.
+    leading = re.match(r"^\s*(\d{1,3})(?=\s|[-–—.)])", stem)
+    if leading:
+        number = int(leading.group(1))
+        if 0 < number <= 999:
+            return number
     numbers = [
         int(raw)
         for raw in re.findall(r"(?<!\d)(\d{1,3})(?!\d)", stem)
@@ -1623,8 +1745,49 @@ def _file_episode_number(name: str) -> int | None:
     return numbers[-1] if numbers else None
 
 
+def _title_key(value: Any) -> str:
+    text = str(value or "").casefold().replace("&", " and ")
+    text = re.sub(r"[^\w\s]", " ", text)
+    return re.sub(r"\s+", " ", text).strip()
+
+
+def _episode_pairs_by_titles(
+    name: str, episodes: list[dict[str, Any]]
+) -> set[tuple[int, int]]:
+    """Серии по названиям сегментов в имени файла.
+
+    Встречаются сборники, где файл назван не S02E25, а
+    «22 - The Declaration of Independunce - Kitty Hawked - 24 Karat Kat.mkv»:
+    один файл содержит несколько серий подряд. Сопоставляем названия
+    сегментов с названиями серий из Sonarr.
+    """
+    stem = str(name or "").rsplit("/", 1)[-1].rsplit(".", 1)[0]
+    segments = re.split(r"\s+[-–—]\s+", stem)
+    if len(segments) < 2:
+        return set()
+    by_title: dict[str, list[tuple[int, int]]] = {}
+    for episode in episodes:
+        season = int(episode.get("seasonNumber") or 0)
+        number = int(episode.get("episodeNumber") or 0)
+        key = _title_key(episode.get("title"))
+        if season <= 0 or number <= 0 or not key:
+            continue
+        by_title.setdefault(key, []).append((season, number))
+    pairs: set[tuple[int, int]] = set()
+    for segment in segments:
+        found = by_title.get(_title_key(segment)) or []
+        if len(found) == 1:
+            pairs.add(found[0])
+    return pairs
+
+
 def _files_without_sonarr(
-    row: PackDownload, folder: str, client: Any, son: Any, series_id: int
+    row: PackDownload,
+    folder: str,
+    client: Any,
+    son: Any,
+    series_id: int,
+    scanned_items: list[dict[str, Any]] | None = None,
 ) -> list[dict[str, Any]]:
     """Собрать файлы самим, если Sonarr не узнал сериал по имени папки/файла.
 
@@ -1649,10 +1812,11 @@ def _files_without_sonarr(
         names = [str(item.get("name") or "") for item in client.files(row.torrent_hash)]
     except Exception:
         return []
-    try:
-        scanned_items = son.manual_import_candidates(folder, series_id)
-    except Exception:
-        scanned_items = []
+    if scanned_items is None:
+        try:
+            scanned_items = son.manual_import_candidates(folder, series_id)
+        except Exception:
+            scanned_items = []
     scanned = {str(item.get("path") or ""): item for item in scanned_items}
     # Sonarr отдаёт настоящие пути — берём из них, а не склеиваем вслепую:
     # content_path и имена файлов в qBittorrent сочетаются по-разному (папка
@@ -1677,6 +1841,10 @@ def _files_without_sonarr(
         if not _is_video(name):
             continue
         pairs = _release_episodes(name)
+        if not pairs:
+            # Файлы вида «22 - Title - Title - Title.mkv»: один файл = несколько
+            # серий, сезон и номера берём по названиям сегментов.
+            pairs = _episode_pairs_by_titles(name, episodes)
         if not pairs and single_season is not None:
             number = _file_episode_number(name)
             if number:
@@ -1746,10 +1914,14 @@ def _import_series(db: Session, row: PackDownload, client: Any, son: Any, series
                 "releaseGroup": item.get("releaseGroup"),
             }
         )
-    if not files:
-        # Sonarr не сопоставил сериал по имени (русские названия) — собираем
-        # список файлов сами: сезон из названия раздачи, серия из имени файла.
-        files = _files_without_sonarr(row, folder, client, son, int(series_id))
+    # Sonarr мог узнать только часть файлов (например, один номер попал в
+    # название серии, остальные — «Unknown Series»). Собираем список сами и
+    # берём его, если он покрывает больше файлов.
+    fallback = _files_without_sonarr(
+        row, folder, client, son, int(series_id), scanned_items=items
+    )
+    if fallback and len(fallback) > len(files):
+        files = fallback
     if not files:
         row.attempts += 1
         if row.attempts >= MAX_IMPORT_ATTEMPTS:
@@ -1757,8 +1929,21 @@ def _import_series(db: Session, row: PackDownload, client: Any, son: Any, series
         row.updated_at = utcnow()
         db.commit()
         return 0
-    son.manual_import(files)
+    from .sonarr_import import _quality_guard
+
+    try:
+        detail = son.series_detail(int(series_id)) or {}
+    except Exception:
+        detail = {}
+    reason, missing = _quality_guard(
+        son, {"series": detail, "seriesId": int(series_id)}, files, partial=True
+    )
+    if reason:
+        return _fail(db, row, f"импорт отклонён: {reason}", client=client, remove=True)
+    command = son.manual_import(files) or {}
+    command_id = int(command.get("id") or 0) if isinstance(command, dict) else 0
     row.status = "importing"
+    row.file_index = command_id
     row.attempts += 1
     row.updated_at = utcnow()
     db.commit()

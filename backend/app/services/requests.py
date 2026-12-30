@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import logging
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from typing import Any
 
 from sqlalchemy import delete, select, update
@@ -15,7 +16,7 @@ from ..quality import meets_quality
 from ..schemas import RequestOut, RequestPlan
 from ..utils import utcnow
 from . import downloads
-from .jellyfin import jellyfin
+from .jellyfin import jellyfin, library_item
 from .jellyseerr import jellyseerr
 from .radarr import radarr
 from .sonarr import sonarr
@@ -77,7 +78,7 @@ def _quality_rank(value: str | None) -> int:
 def _library_quality(title: Title) -> str | None:
     """Качество текущего файла в медиатеке (для проверки апгрейда)."""
     try:
-        item = jellyfin().library().get(int(title.tmdb_id)) or {}
+        item = library_item(jellyfin().library(), title.tmdb_id, title.media_type) or {}
     except Exception:
         log.warning("jellyfin library lookup failed for %s", title.title, exc_info=True)
         return None
@@ -535,6 +536,15 @@ def apply_status(
     )
     db.commit()
     db.refresh(request)
+    if new_status == "available":
+        title = db.get(Title, request.title_id)
+        if title is not None:
+            try:
+                from . import diagnostics
+
+                diagnostics.resolve_title(db, title.tmdb_id, title.media_type)
+            except Exception:
+                log.warning("failed to resolve diagnostics", exc_info=True)
     return request
 
 
@@ -577,6 +587,12 @@ def cancel(db: Session, request: MediaRequest) -> MediaRequest:
     title = db.get(Title, request.title_id)
     if title is not None:
         _invalidate_card(title.tmdb_id, title.media_type)
+        try:
+            from . import diagnostics
+
+            diagnostics.resolve_title(db, title.tmdb_id, title.media_type)
+        except Exception:
+            log.warning("failed to resolve diagnostics", exc_info=True)
     return request
 
 
@@ -658,6 +674,46 @@ def plan(media_type: str = "movie") -> RequestPlan:
     )
 
 
+_UNSET = object()
+
+
+def _pending_movie_infos(
+    entries: list[tuple[MediaRequest, Title]],
+) -> dict[int, dict[str, Any] | None]:
+    """Статус и даты релиза Radarr для заявок, которые ждут релиза.
+
+    Страница «Загрузки» опрашивает `/api/downloads/pending` каждые 10 с, а
+    холодный кэш `movie_info` — это отдельный HTTP-запрос к Radarr на каждый
+    фильм. Последовательный обход 15 заявок занимал секунды, поэтому тянем
+    их параллельно одним пулом.
+    """
+    ids = {
+        int(title.tmdb_id)
+        for row, title in entries
+        if title.tmdb_id
+        and row.target == "radarr"
+        and row.status in ("requested", "searching")
+        and title.media_type == "movie"
+    }
+    if not ids:
+        return {}
+    client = radarr()
+    if not client.enabled:
+        return {}
+    infos: dict[int, dict[str, Any] | None] = {}
+    with ThreadPoolExecutor(max_workers=min(6, len(ids))) as pool:
+        futures = {
+            pool.submit(client.movie_info, tmdb_id): tmdb_id for tmdb_id in ids
+        }
+        for future in as_completed(futures):
+            tmdb_id = futures[future]
+            try:
+                infos[tmdb_id] = future.result()
+            except Exception:
+                infos[tmdb_id] = None
+    return infos
+
+
 def pending(db: Session, limit: int = 20) -> list[dict[str, Any]]:
     """Заявки, которые ждут релиза: их ещё нет в очереди Radarr/Sonarr."""
     rows = db.scalars(
@@ -666,12 +722,21 @@ def pending(db: Session, limit: int = 20) -> list[dict[str, Any]]:
         .order_by(MediaRequest.created_at.desc())
         .limit(limit)
     ).all()
-    items: list[dict[str, Any]] = []
+    entries: list[tuple[MediaRequest, Title]] = []
     for row in rows:
         title = db.get(Title, row.title_id)
-        if title is None:
-            continue
-        waiting, digital, in_cinemas = _waiting_release(title, row)
+        if title is not None:
+            entries.append((row, title))
+    infos = _pending_movie_infos(entries)
+    items: list[dict[str, Any]] = []
+    for row, title in entries:
+        tmdb_id = int(title.tmdb_id or 0)
+        prefetched = tmdb_id in infos
+        waiting, digital, in_cinemas = (
+            _waiting_release(title, row, movie_info=infos[tmdb_id])
+            if prefetched
+            else _waiting_release(title, row)
+        )
         items.append(
             {
                 "id": row.id,
@@ -774,7 +839,11 @@ def download_for(request: MediaRequest, title: Title | None) -> dict[str, Any] |
         return None
 
 
-def _waiting_release(title: Title | None, request: MediaRequest) -> tuple[bool, str | None, str | None]:
+def _waiting_release(
+    title: Title | None,
+    request: MediaRequest,
+    movie_info: dict[str, Any] | None | object = _UNSET,
+) -> tuple[bool, str | None, str | None]:
     """Radarr не начнёт поиск, пока у фильма нет цифрового релиза."""
     if title is None or request.target != "radarr":
         return False, None, None
@@ -783,7 +852,11 @@ def _waiting_release(title: Title | None, request: MediaRequest) -> tuple[bool, 
     if title.media_type != "movie":
         return False, None, None
     try:
-        info = radarr().movie_info(title.tmdb_id)
+        info = (
+            radarr().movie_info(title.tmdb_id)
+            if movie_info is _UNSET
+            else movie_info
+        )
     except Exception:
         return False, None, None
     if not info or info.get("hasFile"):
